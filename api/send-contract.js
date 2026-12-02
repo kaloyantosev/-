@@ -25,6 +25,7 @@ import {
   deletePendingContract,
   getPendingPartnerById,
   getContractById,
+  recordPendingRoNotification,
   findAffiliateBySlug,
   getCustomLink,
   useCustomLink,
@@ -1550,6 +1551,16 @@ export default async function handler(req, res) {
       partnerDisplayName,
       fallbackPdfBase64: pdfBase64
     });
+
+    try {
+      await recordPendingRoNotification({
+        companyName,
+        isPartner: Boolean(isPartner),
+        contractId: attribution?.id || null
+      });
+    } catch (roNotifErr) {
+      console.warn('Could not record RO notification:', roNotifErr);
+    }
 
     return res.status(200).json(result);
   } catch (error) {

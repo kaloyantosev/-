@@ -597,6 +597,74 @@
       from { transform: translateY(10px); opacity: 0; }
       to { transform: translateY(0); opacity: 1; }
     }
+
+    .pending-ro-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 18px;
+    }
+
+    .pending-ro-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      background: #FFFFFF;
+      border: 1px solid #CBD5E1;
+      border-left: 4px solid #2563EB;
+      border-radius: 10px;
+      padding: 9px 12px;
+      box-shadow: 0 2px 6px rgba(15, 23, 42, 0.05);
+      font-size: 13.5px;
+      color: #0F172A;
+    }
+
+    .pending-ro-text {
+      font-weight: 600;
+    }
+
+    .btn-ro-check {
+      background: #DCFCE7;
+      color: #15803D;
+      border: 1px solid #BBF7D0;
+      border-radius: 6px;
+      width: 26px;
+      height: 26px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 14px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+
+    .btn-ro-check:hover {
+      background: #16A34A;
+      color: #FFFFFF;
+    }
+
+    .btn-ro-dismiss {
+      background: #FEE2E2;
+      color: #DC2626;
+      border: 1px solid #FECACA;
+      border-radius: 6px;
+      width: 26px;
+      height: 26px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 15px;
+      font-weight: 700;
+      line-height: 1;
+      cursor: pointer;
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+
+    .btn-ro-dismiss:hover {
+      background: #DC2626;
+      color: #FFFFFF;
+    }
   </style>
 </head>
 <body>
@@ -631,6 +699,8 @@
 
   <!-- Main Container -->
   <main class="dashboard-container">
+
+    <div id="pendingRoContainer" class="pending-ro-bar" style="display:none;"></div>
 
     <!-- Actions & Page Heading -->
     <div class="actions-bar">
@@ -1044,6 +1114,7 @@
           if (data.role) currentUserRole = data.role;
           currentAffiliates = data.affiliates || [];
           lastSummaryData = data.summary || null;
+          renderPendingRoNotifications(data.pendingRoNotifications || []);
           renderSummary(data.summary, month, fromDate, toDate);
           renderTable(data.affiliates);
           populateMonthsDropdown(data.summary?.monthsList || []);
@@ -1272,10 +1343,94 @@
     }
 
     // Modal Close Handlers
+    let pendingRoPartnerNotifId = null;
+
+    function renderPendingRoNotifications(list) {
+      const container = document.getElementById('pendingRoContainer');
+      if (!container) return;
+
+      const items = Array.isArray(list) ? list : [];
+      if (items.length === 0) {
+        container.style.display = 'none';
+        container.innerHTML = '';
+        return;
+      }
+
+      container.style.display = 'flex';
+      container.innerHTML = items.map(n => `
+        <div class="pending-ro-tab" data-ro-notif-id="${escapeHtml(n.id)}">
+          <span class="pending-ro-text">„${escapeHtml(n.companyName)}“ a semnat contractul și așteaptă semnătura.</span>
+          <button type="button" class="btn-ro-check" data-id="${escapeHtml(n.id)}" data-partner="${n.isPartner ? '1' : '0'}" data-company="${escapeHtml(n.companyName)}" title="Confirmă">&#10003;</button>
+          <button type="button" class="btn-ro-dismiss" data-id="${escapeHtml(n.id)}" data-company="${escapeHtml(n.companyName)}" title="Șterge">&times;</button>
+        </div>
+      `).join('');
+
+      async function dismissRoNotif(id) {
+        const resp = await fetch(`/api/affiliates?action=dismissPendingRoNotification&id=${encodeURIComponent(id)}`, {
+          method: 'DELETE',
+          headers: getAuthHeaders()
+        });
+        if (!resp.ok) throw new Error('Eroare la ștergere.');
+        const tab = container.querySelector(`.pending-ro-tab[data-ro-notif-id="${CSS.escape(id)}"]`);
+        if (tab) tab.remove();
+        if (!container.querySelector('.pending-ro-tab')) {
+          container.style.display = 'none';
+        }
+      }
+
+      container.querySelectorAll('.btn-ro-check').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          const id = btn.dataset.id;
+          const isPartner = btn.dataset.partner === '1';
+          const comp = btn.dataset.company || '';
+          if (!id) return;
+
+          if (isPartner) {
+            createAffiliateForm.reset();
+            newPartnerName.value = comp;
+            newPartnerSlug.value = '';
+            newPartnerSlug.dataset.userEdited = 'true';
+            pendingRoPartnerNotifId = id;
+            updatePreviewUrl();
+            createModal.style.display = 'flex';
+            newPartnerSlug.focus();
+            return;
+          }
+
+          btn.disabled = true;
+          try {
+            await dismissRoNotif(id);
+            showToast('Notificarea a fost confirmată.');
+          } catch (e) {
+            btn.disabled = false;
+            showToast('Eroare la confirmare.');
+          }
+        });
+      });
+
+      container.querySelectorAll('.btn-ro-dismiss').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          const id = btn.dataset.id;
+          const comp = btn.dataset.company || '';
+          if (!id) return;
+          if (!confirm(`Sigur doriți să ștergeți notificarea pentru „${comp}“?`)) return;
+          btn.disabled = true;
+          try {
+            await dismissRoNotif(id);
+            showToast('Notificarea a fost ștearsă.');
+          } catch (e) {
+            btn.disabled = false;
+            showToast('Eroare la ștergere.');
+          }
+        });
+      });
+    }
+
     function closeModals() {
       createModal.style.display = 'none';
       detailsModal.style.display = 'none';
       customFeeModal.style.display = 'none';
+      pendingRoPartnerNotifId = null;
     }
 
     btnCloseCreateModal.addEventListener('click', closeModals);
@@ -1285,6 +1440,7 @@
 
     // Create Partner Submit
     btnOpenCreateModal.addEventListener('click', () => {
+      pendingRoPartnerNotifId = null;
       createAffiliateForm.reset();
       delete newPartnerSlug.dataset.userEdited;
       updatePreviewUrl();
@@ -1312,6 +1468,15 @@
 
         const data = await res.json();
         if (res.ok && data.success) {
+          const notifToDismiss = pendingRoPartnerNotifId;
+          if (notifToDismiss) {
+            try {
+              await fetch(`/api/affiliates?action=dismissPendingRoNotification&id=${encodeURIComponent(notifToDismiss)}`, {
+                method: 'DELETE',
+                headers: getAuthHeaders()
+              });
+            } catch (_) {}
+          }
           const fullUrl = getFullAffiliateUrl(data.affiliate.slug);
           await copyTextDirectly(fullUrl);
           showToast(`Linkul de partener a fost creat și copiat: ${fullUrl}`);

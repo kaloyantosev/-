@@ -19,6 +19,8 @@ import {
   deletePendingPartner,
   getPendingContracts,
   deletePendingContract,
+  getPendingRoNotifications,
+  deletePendingRoNotification,
   getProviderSignatureState
 } from './store.js';
 
@@ -65,6 +67,19 @@ export default async function handler(req, res) {
       return res.status(200).json({ success: true, message: 'Чакащият договор беше премахнат.' });
     } catch (err) {
       return res.status(400).json({ error: err.message || 'Грешка при изтриване.' });
+    }
+  }
+
+  // 1d. Dismiss/delete a Romanian notification tab (allowed for any authenticated dashboard user)
+  if (action === 'dismissPendingRoNotification') {
+    try {
+      const body = typeof req.body === 'string' ? JSON.parse(req.body) : (req.body || {});
+      const id = req.query?.id || body?.id;
+      if (!id) return res.status(400).json({ error: 'Lipsește ID-ul notificării.' });
+      await deletePendingRoNotification({ id });
+      return res.status(200).json({ success: true, message: 'Notificarea a fost eliminată.' });
+    } catch (err) {
+      return res.status(400).json({ error: err.message || 'Eroare la ștergere.' });
     }
   }
 
@@ -120,6 +135,7 @@ export default async function handler(req, res) {
       const isRo = String(country || 'bg').toLowerCase() === 'ro';
       const pendingPartners = isRo ? [] : await getPendingPartners();
       const pendingContracts = isRo ? [] : await getPendingContracts();
+      const pendingRoNotifications = isRo ? await getPendingRoNotifications() : [];
       const provState = isRo ? { locked: false } : await getProviderSignatureState();
 
       return res.status(200).json({
@@ -128,6 +144,7 @@ export default async function handler(req, res) {
         affiliates,
         pendingPartners,
         pendingContracts,
+        pendingRoNotifications,
         hasOfficialProviderSignature: Boolean(provState?.locked && provState?.signatureImageBase64),
         user: session.user,
         role: session.role,

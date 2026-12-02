@@ -167,6 +167,7 @@ function ensureStoreArrays(st) {
   if (!Array.isArray(st.pendingPartners)) st.pendingPartners = [];
   if (!Array.isArray(st.pendingContracts)) st.pendingContracts = [];
   if (!Array.isArray(st.partnerLinks)) st.partnerLinks = [];
+  if (!Array.isArray(st.pendingRoNotifications)) st.pendingRoNotifications = [];
 
   if (!st.demoContractSeeded) {
     const demoClientSvg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 260 80" fill="none" stroke="#000000" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M 20 52 C 36 18, 52 60, 74 28 C 88 12, 98 56, 126 30 C 148 16, 168 54, 198 32 C 216 20, 228 42, 242 28"/><path d="M 28 64 Q 130 56 230 62" stroke-width="1.6"/></svg>';
@@ -274,6 +275,21 @@ function ensureStoreArrays(st) {
       st.pendingContracts.unshift(demoClientV2Entry);
     }
     st.demoClientV2Seeded = true;
+  }
+
+  if (!st.demoRoNotificationSeeded) {
+    const demoRoNotif = {
+      id: 'ro_notif_demo_1',
+      companyName: 'DEMO COMERCIANT RO SRL',
+      isPartner: false,
+      isDemo: true,
+      contractId: null,
+      createdAt: new Date().toISOString()
+    };
+    if (!st.pendingRoNotifications.some(n => n.id === demoRoNotif.id)) {
+      st.pendingRoNotifications.unshift(demoRoNotif);
+    }
+    st.demoRoNotificationSeeded = true;
   }
   if (!st.settings || typeof st.settings !== 'object') {
     st.settings = {
@@ -1243,4 +1259,39 @@ export async function saveProviderSignature({ signatureImageBase64 }) {
     locked: true,
     createdAt: store.providerSignatureCreatedAt
   };
+}
+
+/**
+ * Romanian Dashboard Notifications (lightweight list of newly signed RO contracts)
+ */
+export async function recordPendingRoNotification({ companyName, isPartner = false, isDemo = false, contractId = null }) {
+  const store = await loadStore();
+  const entry = {
+    id: `ro_n_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    companyName: String(companyName || '—').trim(),
+    isPartner: Boolean(isPartner),
+    isDemo: Boolean(isDemo),
+    contractId: contractId || null,
+    createdAt: new Date().toISOString()
+  };
+  store.pendingRoNotifications.unshift(entry);
+  store.demoRoNotificationSeeded = true;
+  await saveStore(store);
+  return entry;
+}
+
+export async function getPendingRoNotifications() {
+  const store = await loadStore();
+  return (store.pendingRoNotifications || []).slice();
+}
+
+export async function deletePendingRoNotification({ id }) {
+  const store = await loadStore();
+  const before = (store.pendingRoNotifications || []).length;
+  store.pendingRoNotifications = (store.pendingRoNotifications || []).filter(n => n.id !== id);
+  store.demoRoNotificationSeeded = true;
+  if (store.pendingRoNotifications.length !== before) {
+    await saveStore(store);
+  }
+  return { deleted: before - store.pendingRoNotifications.length };
 }
