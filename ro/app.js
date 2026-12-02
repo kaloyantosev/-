@@ -965,14 +965,46 @@ function initRoPortal() {
   const zoomOutBtn = document.getElementById('zoomOutBtn');
   const zoomLevelDisplay = document.getElementById('zoomLevelDisplay');
   const mainDocContainer = document.getElementById('mainDocContainer');
+  const termsDocContainer = document.getElementById('termsDocContainer');
+  const viewMainDocBtn = document.getElementById('viewMainDocBtn');
+  const viewTermsBtn = document.getElementById('viewTermsBtn');
+  let termsLoaded = false;
+
+  function applyDocZoom() {
+    [mainDocContainer, termsDocContainer].forEach(el => {
+      if (!el) return;
+      el.style.transform = `scale(${currentZoom / 100})`;
+      el.style.transformOrigin = 'top center';
+    });
+  }
+
+  function showMainDoc() {
+    if (viewMainDocBtn) viewMainDocBtn.classList.add('active');
+    if (viewTermsBtn) viewTermsBtn.classList.remove('active');
+    if (mainDocContainer) mainDocContainer.style.display = 'flex';
+    if (termsDocContainer) termsDocContainer.style.display = 'none';
+  }
+
+  function showTermsDoc() {
+    if (viewTermsBtn) viewTermsBtn.classList.add('active');
+    if (viewMainDocBtn) viewMainDocBtn.classList.remove('active');
+    if (termsDocContainer) termsDocContainer.style.display = 'flex';
+    if (mainDocContainer) mainDocContainer.style.display = 'none';
+    if (!termsLoaded) {
+      termsLoaded = true;
+      initTermsDocumentPreview();
+    }
+  }
+
+  if (viewMainDocBtn) viewMainDocBtn.addEventListener('click', showMainDoc);
+  if (viewTermsBtn) viewTermsBtn.addEventListener('click', showTermsDoc);
 
   if (zoomInBtn && zoomOutBtn && zoomLevelDisplay && mainDocContainer) {
     zoomInBtn.addEventListener('click', () => {
       if (currentZoom < 140) {
         currentZoom += 10;
         zoomLevelDisplay.textContent = `${currentZoom}%`;
-        mainDocContainer.style.transform = `scale(${currentZoom / 100})`;
-        mainDocContainer.style.transformOrigin = 'top center';
+        applyDocZoom();
       }
     });
 
@@ -980,8 +1012,7 @@ function initRoPortal() {
       if (currentZoom > 70) {
         currentZoom -= 10;
         zoomLevelDisplay.textContent = `${currentZoom}%`;
-        mainDocContainer.style.transform = `scale(${currentZoom / 100})`;
-        mainDocContainer.style.transformOrigin = 'top center';
+        applyDocZoom();
       }
     });
   }
@@ -1296,13 +1327,80 @@ function initRoPortal() {
     return '';
   }
 
+  async function loadPdfJsLib() {
+    const pdfjsLib = await import('/assets/pdfjs/pdf.min.mjs');
+    pdfjsLib.GlobalWorkerOptions.workerSrc = '/assets/pdfjs/pdf.worker.min.mjs';
+    return pdfjsLib;
+  }
+
+  async function renderPdfPageIntoContainer(container, pdf, pageNum, label, renderScale, cardId = '', overlayHtml = '') {
+    const page = await pdf.getPage(pageNum);
+    const baseVp = page.getViewport({ scale: 1 });
+    const W = baseVp.width;
+    const H = baseVp.height;
+
+    const card = document.createElement('div');
+    card.className = 'doc-page-card';
+    if (cardId) card.id = cardId;
+
+    const topTab = document.createElement('div');
+    topTab.className = 'page-top-tab';
+    topTab.innerHTML = `<span class="page-tab-badge">${label}</span>`;
+
+    const sheet = document.createElement('div');
+    sheet.className = 'a4-sheet pdf-sheet';
+    sheet.style.aspectRatio = `${W} / ${H}`;
+    sheet.dataset.pageWidthPt = String(W);
+
+    const canvas = document.createElement('canvas');
+    canvas.className = 'pdf-page-canvas';
+    const hiVp = page.getViewport({ scale: renderScale });
+    canvas.width = Math.floor(hiVp.width);
+    canvas.height = Math.floor(hiVp.height);
+    sheet.appendChild(canvas);
+
+    if (overlayHtml) {
+      const overlay = document.createElement('div');
+      overlay.className = 'pdf-overlay-layer';
+      overlay.innerHTML = overlayHtml;
+      sheet.appendChild(overlay);
+    }
+
+    card.appendChild(topTab);
+    card.appendChild(sheet);
+    container.appendChild(card);
+
+    const renderCtx = canvas.getContext('2d', { alpha: false });
+    await page.render({ canvasContext: renderCtx, viewport: hiVp }).promise;
+    return { sheet, hasOverlay: Boolean(overlayHtml) };
+  }
+
+  async function initTermsDocumentPreview() {
+    const container = document.getElementById('termsDocContainer');
+    if (!container) return;
+
+    try {
+      const pdfjsLib = await loadPdfJsLib();
+      const termsPdf = await pdfjsLib.getDocument('/assets/terms_en_ro.pdf?v=20261202').promise;
+      container.innerHTML = '';
+      const renderScale = Math.min(Math.max(window.devicePixelRatio || 1.5, 1.5), 2.2) * 1.35;
+
+      for (let i = 1; i <= termsPdf.numPages; i++) {
+        const label = `TERMENI ȘI CONDIȚII (EN / RO) • PAGINA ${i} DIN ${termsPdf.numPages}`;
+        await renderPdfPageIntoContainer(container, termsPdf, i, label, renderScale, `termsPageCard${i}`);
+      }
+    } catch (err) {
+      console.error('[RO Terms PDF Preview Error]:', err);
+      container.innerHTML = `<div class="pdf-loading-state" style="color:#dc2626;">Eroare la încărcarea Termenilor și Condițiilor: ${escapeHtml(err.message)}</div>`;
+    }
+  }
+
   async function initPdfDocumentPreview() {
     const container = document.getElementById('mainDocContainer');
     if (!container) return;
 
     try {
-      const pdfjsLib = await import('/assets/pdfjs/pdf.min.mjs');
-      pdfjsLib.GlobalWorkerOptions.workerSrc = '/assets/pdfjs/pdf.worker.min.mjs';
+      const pdfjsLib = await loadPdfJsLib();
 
       const [contractPdf, appendixPdf] = await Promise.all([
         pdfjsLib.getDocument('/assets/contract_ro_template.pdf?v=20261112').promise,
@@ -1325,47 +1423,23 @@ function initRoPortal() {
       for (const item of pageQueue) {
         const page = await item.pdf.getPage(item.pageNum);
         const baseVp = page.getViewport({ scale: 1 });
-        const W = baseVp.width;
-        const H = baseVp.height;
-
-        const card = document.createElement('div');
-        card.className = 'doc-page-card';
-        card.id = item.docType === 'contract' ? `pageCard${item.pageNum}` : `pageCard${14 + item.pageNum}`;
-
-        const topTab = document.createElement('div');
-        topTab.className = 'page-top-tab';
+        const cardId = item.docType === 'contract' ? `pageCard${item.pageNum}` : `pageCard${14 + item.pageNum}`;
         const label = item.docType === 'contract'
           ? `PAGINA ${item.pageNum} DIN ${item.total} • CONTRACT`
           : `ANEXA 1 • PAGINA ${item.pageNum} DIN ${item.total} (${item.pageNum === 1 ? 'EN' : 'RO'})`;
-        topTab.innerHTML = `<span class="page-tab-badge">${label}</span>`;
-
-        const sheet = document.createElement('div');
-        sheet.className = 'a4-sheet pdf-sheet';
-        sheet.style.aspectRatio = `${W} / ${H}`;
-        sheet.dataset.pageWidthPt = String(W);
-
-        const canvas = document.createElement('canvas');
-        canvas.className = 'pdf-page-canvas';
-        const hiVp = page.getViewport({ scale: renderScale });
-        canvas.width = Math.floor(hiVp.width);
-        canvas.height = Math.floor(hiVp.height);
-        sheet.appendChild(canvas);
-
-        const overlayHtml = buildPdfOverlayHtml(item.docType, item.pageNum, W, H);
-        if (overlayHtml) {
-          const overlay = document.createElement('div');
-          overlay.className = 'pdf-overlay-layer';
-          overlay.innerHTML = overlayHtml;
-          sheet.appendChild(overlay);
+        const overlayHtml = buildPdfOverlayHtml(item.docType, item.pageNum, baseVp.width, baseVp.height);
+        const { sheet, hasOverlay } = await renderPdfPageIntoContainer(
+          container,
+          item.pdf,
+          item.pageNum,
+          label,
+          renderScale,
+          cardId,
+          overlayHtml
+        );
+        if (hasOverlay) {
           ptTrackedSheets.push(sheet);
         }
-
-        card.appendChild(topTab);
-        card.appendChild(sheet);
-        container.appendChild(card);
-
-        const renderCtx = canvas.getContext('2d', { alpha: false });
-        await page.render({ canvasContext: renderCtx, viewport: hiVp }).promise;
       }
 
       const updatePtVars = () => {
