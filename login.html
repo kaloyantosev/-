@@ -367,10 +367,12 @@
         });
         const data = await res.json();
         if (data && data.authenticated) {
+          // Never auto-redirect admin accounts into /admin when visiting /login; require explicit login
+          if (data.role === 'admin' || data.user === 'admin') {
+            return;
+          }
           if (data.user === 'andrei@irisbgsf.com') {
             window.location.replace('/ro/dashboard');
-          } else if (data.user === 'admin') {
-            window.location.replace('/admin');
           } else {
             window.location.replace('/dashboard');
           }

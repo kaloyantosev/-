@@ -384,17 +384,15 @@
         });
         const data = await res.json();
         if (data && data.authenticated) {
+          // Never auto-redirect admin accounts into /admin when visiting /ro/login; require explicit login
+          if (data.role === 'admin' || data.user === 'admin') {
+            return;
+          }
           if (existingToken) {
             localStorage.setItem('iris_auth_token', existingToken);
             sessionStorage.setItem('iris_auth_token', existingToken);
           }
-          if (data.role === 'admin' || data.user === 'admin') {
-            window.location.replace('/admin');
-          } else if (data.user === 'andrei@irisbgsf.com') {
-            window.location.replace('/ro/dashboard');
-          } else {
-            window.location.replace('/ro/dashboard');
-          }
+          window.location.replace('/ro/dashboard');
           return;
         }
       } catch (_) {}
