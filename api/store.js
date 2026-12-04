@@ -933,6 +933,11 @@ export async function useCustomLink({ token, companyName, companyEik, contractId
   link.usedByEik = String(companyEik || '—').trim();
   link.contractId = contractId || null;
 
+  if (link.customClausePreset === 'client_terms_v1') {
+    store.customLinks = (store.customLinks || []).filter(l => l.token !== link.token);
+    store.clientTermsV1LinkSeeded = true;
+  }
+
   await saveStore(store);
   console.log(`[Store] Custom link ${link.token} (${link.commission}) successfully marked as used by ${companyName}.`);
   return link;
