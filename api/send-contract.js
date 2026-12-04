@@ -365,6 +365,7 @@ async function buildContractPdfBytes({
   includeProviderSignature = false,
   providerSignatureBase64 = null,
   customCommission = null,
+  customClausePreset = null,
   partnerTerms = null
 }) {
   const assetsDir = resolveAssetsDir();
@@ -385,6 +386,7 @@ async function buildContractPdfBytes({
     providerSignatureBase64,
     includeProviderSignature,
     customCommission,
+    customClausePreset,
     partnerTerms
   };
 
@@ -415,6 +417,7 @@ async function generateAndSendContractEmail({
   includeProviderSignature = false,
   providerSignatureBase64 = null,
   customCommission = null,
+  customClausePreset = null,
   partnerTerms = null,
   partnerDisplayName = null,
   fallbackPdfBase64 = null,
@@ -544,6 +547,7 @@ ${isRo ? 'CUI / ЕИК' : 'ЕИК'}: ${companyEik}
       providerSignatureBase64,
       includeProviderSignature,
       customCommission,
+      customClausePreset,
       partnerTerms
     });
 
@@ -1069,6 +1073,7 @@ export default async function handler(req, res) {
           includeProviderSignature,
           providerSignatureBase64: savedProviderSig,
           customCommission: snap.customCommission || contract.commission || null,
+          customClausePreset: snap.customClausePreset || null,
           partnerTerms: snap.partnerTerms || null
         };
       } else {
@@ -1194,6 +1199,7 @@ export default async function handler(req, res) {
         providerSignatureBase64: savedProviderSig,
         includeProviderSignature: true,
         customCommission: pending.customCommission,
+        customClausePreset: pending.customClausePreset || null,
         partnerTerms: resolvedPartnerTerms,
         partnerDisplayName: pending.partnerName,
         subjectOverride: replySubject,
@@ -1228,6 +1234,7 @@ export default async function handler(req, res) {
         signatureImageBase64: pending.signatureImageBase64,
         includeProviderSignature: true,
         customCommission: pending.customCommission,
+        customClausePreset: pending.customClausePreset || null,
         partnerTerms: resolvedPartnerTerms,
         partnerName: pending.partnerName
       };
@@ -1424,6 +1431,7 @@ export default async function handler(req, res) {
         signatureImageBase64,
         customCommission,
         customToken: validatedCustomLink?.token || null,
+        customClausePreset: validatedCustomLink?.customClausePreset || null,
         affiliateRef: refCode,
         partnerName: partnerDisplayName,
         partnerToken: null,

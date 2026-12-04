@@ -87,6 +87,7 @@ export default async function handler(req, res) {
         used: false,
         token: link.token,
         commission: link.commission,
+        customClausePreset: link.customClausePreset || null,
         partnerSlug: link.partnerSlug || null,
         partnerName: link.partnerName || null,
         note: link.note || ''

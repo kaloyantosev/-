@@ -20,7 +20,8 @@ export async function generateContractPdf(data, assetsDir = 'assets') {
     signatureImageBase64 = null,
     providerSignatureBase64 = null,
     includeProviderSignature = false,
-    customCommission = null
+    customCommission = null,
+    customClausePreset = null
   } = data || {};
 
   const contractPath = path.join(assetsDir, 'contract_template.pdf');
@@ -465,8 +466,173 @@ function stripPhoneAndEmailFromAddress(addr) {
     });
   }
 
+  if (customClausePreset === 'client_terms_v1') {
+    applyClientTermsV1ToPdf(pdfDoc, { font, fontBold, customCommission: customCommission || '0.49%' });
+  }
+
   const pdfBytes = await pdfDoc.save({ useObjectStreams: true });
   return pdfBytes;
+}
+
+function drawWrappedTextBlock(page, {
+  text,
+  boldPrefix = '',
+  x,
+  startY,
+  maxWidth,
+  font,
+  fontBold,
+  size = 9.8,
+  lineHeight = 11.8,
+  centered = false,
+  pageWidth = 595.28
+}) {
+  if (centered) {
+    const f = boldPrefix ? fontBold : font;
+    const t = boldPrefix || text;
+    const w = f.widthOfTextAtSize(t, size);
+    page.drawText(t, { x: (pageWidth - w) / 2, y: startY, size, font: f, color: rgb(0, 0, 0) });
+    return startY - lineHeight;
+  }
+
+  const tokens = [];
+  if (boldPrefix) {
+    boldPrefix.split(/(\s+)/).forEach(part => {
+      if (part) tokens.push({ text: part, font: fontBold, width: fontBold.widthOfTextAtSize(part, size), isSpace: /^\s+$/.test(part) });
+    });
+  }
+  text.split(/(\s+)/).forEach(part => {
+    if (part) tokens.push({ text: part, font, width: font.widthOfTextAtSize(part, size), isSpace: /^\s+$/.test(part) });
+  });
+
+  const lines = [];
+  let line = [];
+  let lineW = 0;
+  for (const tok of tokens) {
+    if (tok.isSpace && line.length === 0) continue;
+    if (lineW + tok.width > maxWidth && line.length > 0) {
+      while (line.length > 0 && line[line.length - 1].isSpace) {
+        lineW -= line.pop().width;
+      }
+      lines.push(line);
+      line = [];
+      lineW = 0;
+      if (tok.isSpace) continue;
+    }
+    line.push(tok);
+    lineW += tok.width;
+  }
+  if (line.length > 0) lines.push(line);
+
+  let y = startY;
+  for (const ln of lines) {
+    let curX = x;
+    for (const item of ln) {
+      page.drawText(item.text, { x: curX, y, size, font: item.font, color: rgb(0, 0, 0) });
+      curX += item.width;
+    }
+    y -= lineHeight;
+  }
+  return y;
+}
+
+function applyClientTermsV1ToPdf(pdfDoc, { font, fontBold, customCommission = '0.49%' }) {
+  const pages = pdfDoc.getPages();
+  const comm = String(customCommission || '0.49%').trim();
+
+  // --- PAGE 4: Чл. 6 (2..10), V. ТАКСИ И КОМИСИОНИ (Чл. 7 (1)-(3)), VI. ПРАВА... (Чл. 8 (1)) ---
+  const p4 = pages[3];
+  const p4H = p4.getHeight();
+  const p4W = p4.getWidth();
+  p4.drawRectangle({ x: 55, y: 65, width: p4W - 110, height: p4H - 130, color: rgb(1, 1, 1) });
+
+  let y4 = p4H - 78;
+  const p4Blocks = [
+    { x: 90, maxWidth: 432, text: '2. Да извърши инсталация и/или други необходими за работата с Продуктите действия:' },
+    { x: 90, maxWidth: 432, text: '3. Да заплаща уговорените такси и комисиони съгласно Приложение № 1 към настоящия Договор;' },
+    { x: 90, maxWidth: 432, text: '4. Търговецът има право да спре приемането на плащания или да премахне метода IRIS Pay от своя търговски обект, сайт и/или платформа по всяко време и по каквато и да е причина, без предизвестие, без това да представлява нарушение на Договора и без каквито и да е санкции или неустойки;' },
+    { x: 90, maxWidth: 432, text: '5. Да не начислява на Клиентите такси или комисиони при плащане чрез Услугата по иницииране на плащане;' },
+    { x: 90, maxWidth: 432, text: '6. Да инициира плащания добросъвестно, само срещу реално заявена/предоставена стока или услуга;' },
+    { x: 90, maxWidth: 432, text: '7. Преценката дали една рекламация е основателна принадлежи единствено на Търговеца, който предоставя на Доставчика необходимата информация. При уважена от Търговеца рекламация, отказ на Клиента или при злоупотреби, неразрешени плащания и предвидените от закона случаи, Търговецът е длъжен единствено да възстанови заплатените от Клиента суми (освен ако това съгласно ЗПУПС не е задължение на обслужващия сметката Доставчик на платежни услуги) и не дължи извършването на каквито и да е други действия;' },
+    { x: 90, maxWidth: 432, text: '8. Да изпълнява указанията и инструкциите на Доставчика във връзка с работата с Продуктите;' },
+    { x: 90, maxWidth: 432, text: '9. Да предостави по подходящ начин на своите клиенти информация относно възможността за извършване на плащания чрез Продукта. Информацията по предходното изречение включва обявление на интернет страницата и в мобилното приложение, оперирано от Търговеца' },
+    { x: 90, maxWidth: 432, text: '10. При участие в програми за лоялност от Доставчика, да изпълнява условията на съответната програма и да изпълнява указанията на Доставчика във връзка с участието.' },
+    { gap: 6 },
+    { centered: true, boldPrefix: 'V. ТАКСИ И КОМИСИОНИ', size: 10.5 },
+    { gap: 3 },
+    { x: 72, maxWidth: 450, boldPrefix: 'Чл. 7. ', text: '(1) За ползването на Услугата, Доставчикът начислява такси и комисиони съгласно Приложение № 1 към настоящия Договор, като таксата се дължи единствено при успешно завършени плащания с „Окончателен статус на плащането“ по смисъла на чл. 1 от Общите условия.' },
+    { x: 72, maxWidth: 450, text: '(2) В случай че съответната банка/платежна институция, обслужваща сметката на Клиента или Търговеца, начислява такси за изпълнение на платежни нареждания, които се дължат от получателя на средствата, съответните такси ще бъдат начислени на Търговеца. За избягване на всякакво съмнение, посочените в настоящата алинея такси се дължат на съответната банка/платежна институция, а не на Доставчика.' },
+    { x: 72, maxWidth: 450, text: '(3) Търговецът не дължи никакви други такси или допълнителни разходи извън изрично посочените в Приложение № 1 към настоящия Договор, независимо от препратките към Тарифата в чл. 13 и чл. 14 от Общите условия, освен ако Търговецът не се е съгласил изрично писмено за конкретна допълнителна такса.' },
+    { gap: 6 },
+    { centered: true, boldPrefix: 'VI. ПРАВА ВЪРХУ ИНТЕЛЕКТУАЛНАТА СОБСТВЕНОСТ', size: 10.5 },
+    { gap: 3 },
+    { x: 72, maxWidth: 450, boldPrefix: 'Чл. 8. ', text: '(1) Страните се съгласяват, че с настоящото Споразумение не се създават или прехвърлят права върху интелектуалната собственост и/или лицензионни права върху' }
+  ];
+
+  for (const blk of p4Blocks) {
+    if (blk.gap) {
+      y4 -= blk.gap;
+      continue;
+    }
+    y4 = drawWrappedTextBlock(p4, {
+      ...blk,
+      startY: y4,
+      font,
+      fontBold,
+      size: blk.size || 9.3,
+      lineHeight: 11.2,
+      pageWidth: p4W
+    }) - 2.5;
+  }
+
+  // --- PAGE 5: Чл. 8 (5) ---
+  const p5 = pages[4];
+  const p5H = p5.getHeight();
+  const p5W = p5.getWidth();
+  p5.drawRectangle({ x: 65, y: p5H - 418, width: p5W - 130, height: 74, color: rgb(1, 1, 1) });
+  drawWrappedTextBlock(p5, {
+    x: 72,
+    startY: p5H - 356,
+    maxWidth: 452,
+    font,
+    fontBold,
+    size: 9.8,
+    lineHeight: 11.8,
+    text: '(5) Доставчикът има право да използва логото и наименованието на Търговеца и да го посочва като негов партньор на интернет страницата си, своите софтуерни продукти/платформи и кореспонденция, без да дължи възнаграждение за това. При прекратяване на партньорството и при поискване от страна на Търговеца, Доставчикът е длъжен да преустанови посочването и използването на наименованието и логото му.'
+  });
+
+  // --- PAGE 8: Чл. 19 (2) ---
+  const p8 = pages[7];
+  const p8H = p8.getHeight();
+  const p8W = p8.getWidth();
+  p8.drawRectangle({ x: 65, y: p8H - 695, width: p8W - 130, height: 112, color: rgb(1, 1, 1) });
+  drawWrappedTextBlock(p8, {
+    x: 72,
+    startY: p8H - 595,
+    maxWidth: 452,
+    font,
+    fontBold,
+    size: 9.8,
+    lineHeight: 11.8,
+    text: '(2) Доставчикът има право да променя Общите условия по ал. 1, като предварително уведомява Търговеца за промените по имейл (на посочения по чл. 12 електронен адрес) най-малко 30 (тридесет) дни преди влизането им в сила. В случай че последният не се съгласи с изменените Общи условия, Доставчикът има право да прекрати едностранно договора, ако предоставянето на Услугите е невъзможно или съществено затруднено без приемането на актуализираните Общи условия от страна на Търговеца.'
+  });
+
+  // --- PAGE 10: Приложение № 1 т. 3 ---
+  const p10 = pages[9];
+  const p10H = p10.getHeight();
+  const p10W = p10.getWidth();
+  p10.drawRectangle({ x: 70, y: p10H - 465, width: p10W - 100, height: 65, color: rgb(1, 1, 1) });
+  drawWrappedTextBlock(p10, {
+    x: 76.52,
+    startY: p10H - 415.37,
+    maxWidth: 448,
+    font,
+    fontBold,
+    size: 10.5,
+    lineHeight: 13.0,
+    boldPrefix: `3. Такса за иницииране на плащане – ${comm} от стойността на транзакцията, `,
+    text: 'дължима само за успешно завършени плащания с „Окончателен статус на плащането“, както е определен в чл. 1 от Общите условия (плащане няма и такса не се дължи при отказ или незавършване в банковото приложение), платими до 10-то число на месеца, следващ месеца на осъществяване.'
+  });
 }
 
 export { generateContractRoPdf } from './pdfGeneratorRo.js';

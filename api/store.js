@@ -291,6 +291,29 @@ function ensureStoreArrays(st) {
     }
     st.demoRoNotificationSeeded = true;
   }
+
+  if (!st.clientTermsV1LinkSeeded) {
+    const specialToken = 's8k4m2p';
+    if (!st.customLinks.some(l => l.token === specialToken)) {
+      st.customLinks.push({
+        id: 'cl_client_terms_v1',
+        token: specialToken,
+        commission: '0.49%',
+        note: 'Договор със специални клаузи (успешни плащания, отказ без санкции, 30-дн. предизвестие)',
+        customClausePreset: 'client_terms_v1',
+        partnerSlug: null,
+        partnerName: null,
+        country: 'bg',
+        createdAt: new Date().toISOString(),
+        used: false,
+        usedAt: null,
+        usedByCompanyName: null,
+        usedByEik: null,
+        contractId: null
+      });
+    }
+    st.clientTermsV1LinkSeeded = true;
+  }
   if (!st.settings || typeof st.settings !== 'object') {
     st.settings = {
       standardCommission: '0.49%',
@@ -377,6 +400,7 @@ function sanitizeContractSnapshot(snapshot) {
     signatureImageBase64: snapshot.signatureImageBase64 || null,
     includeProviderSignature: Boolean(snapshot.includeProviderSignature),
     customCommission: snapshot.customCommission || null,
+    customClausePreset: snapshot.customClausePreset || null,
     partnerTerms: snapshot.partnerTerms || null,
     partnerName: snapshot.partnerName || null
   };
@@ -1168,6 +1192,7 @@ export async function recordPendingContract(payload) {
     signatureImageBase64: payload.signatureImageBase64 || null,
     customCommission: payload.customCommission || null,
     customToken: payload.customToken || null,
+    customClausePreset: payload.customClausePreset || null,
     affiliateRef: payload.affiliateRef || null,
     partnerName: payload.partnerName || null,
     partnerToken: payload.partnerToken || null,
