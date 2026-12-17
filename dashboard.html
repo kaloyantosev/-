@@ -2355,6 +2355,7 @@
         const kindClass = `kind-${escapeHtml(c.contractKind || 'direct')}`;
         const kindBadge = formatContractKindLabel(c);
         const demoPill = c.isDemo ? '<span class="pending-demo-pill">ДЕМО</span>' : '';
+        const emailWarnPill = c.emailAlertFailed ? '<span class="pending-demo-pill" style="background:#FEE2E2;color:#B91C1C;border-color:#FECACA;" title="' + escapeHtml(c.emailAlertError || 'Грешка при изпращане на имейл') + '">⚠ Без мейл</span>' : '';
         const isPartnerContract = c.contractKind === 'partner';
         const actionBtnHtml = isPartnerContract
           ? `<button type="button" class="btn-pending-review" data-contract-id="${escapeHtml(c.id)}">Преглед</button>`
@@ -2363,6 +2364,7 @@
           <div class="pending-partner-tab ${kindClass}" data-pending-contract-id="${escapeHtml(c.id)}">
             <span class="pending-kind-pill ${kindClass}">${escapeHtml(kindBadge)}</span>
             ${demoPill}
+            ${emailWarnPill}
             <span class="pending-partner-label">${escapeHtml(c.companyName)} (ЕИК ${escapeHtml(c.companyEik || '—')})</span>
             ${actionBtnHtml}
             <button type="button" class="btn-pending-download" data-download-pending-id="${escapeHtml(c.id)}" data-company="${escapeHtml(c.companyName)}" title="Изтегли договора (PDF)" aria-label="Изтегли договора">${DOWNLOAD_ICON_SVG}</button>

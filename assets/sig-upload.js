@@ -5,8 +5,8 @@
 (function (global) {
   'use strict';
 
-  var MAX_PNG_DIM = 1200;
-  var SVG_TARGET_LONG_SIDE = 960;
+  var MAX_PNG_DIM = 640;
+  var SVG_TARGET_LONG_SIDE = 600;
 
   function parseSvgLength(val) {
     if (!val) return 0;

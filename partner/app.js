@@ -129,7 +129,7 @@ function initPartnerPortal() {
             if (d && d.valid && d.partnerTerms) {
               applyPartnerTermsToAnnex(d.partnerTerms);
             }
-          } else {
+          } else if (r.status === 404) {
             showNotFoundPage();
           }
         }).catch(() => {});
@@ -558,7 +558,11 @@ function initPartnerPortal() {
       const ic = box?.querySelector('.status-icon');
       if (ic) { ic.textContent = '✓'; ic.className = 'status-icon signed'; ic.style.color = '#059669'; }
     });
-    showToast('Подписът е положен върху споразумението и Приложение 1!', 'success');
+    showToast('Подписът е положен! Остава да отбележите съгласието отдолу и да натиснете „Потвърди и изпрати“.', 'success');
+    const confirmCard = document.querySelector('.confirmation-card');
+    if (confirmCard) {
+      setTimeout(() => confirmCard.scrollIntoView({ behavior: 'smooth', block: 'center' }), 250);
+    }
   }
 
   function resetSignatures() {
@@ -753,10 +757,14 @@ function initPartnerPortal() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload)
         });
-        const resData = await response.json();
-        await new Promise(res => setTimeout(res, 400));
+        const rawText = await response.text();
+        let resData = null;
+        try {
+          resData = rawText ? JSON.parse(rawText) : null;
+        } catch (_) {}
+        await new Promise(res => setTimeout(res, 300));
 
-        if (response.ok && resData.success) {
+        if (response.ok && resData && resData.success) {
           if (loadingOverlay) loadingOverlay.style.display = 'none';
           const successModalOverlay = document.getElementById('successModalOverlay');
           const modalCloseBtn = document.getElementById('modalCloseBtn');
@@ -773,7 +781,10 @@ function initPartnerPortal() {
             };
           }
         } else {
-          showToast(resData.error || 'Възникна грешка при изпращането.', 'error');
+          const errMsg = response.status === 413
+            ? 'Файлът с подписа е твърде голям. Моля, нарисувайте подпис или качете по-малко изображение.'
+            : (resData?.error || 'Възникна грешка при изпращането. Моля, опитайте отново.');
+          showToast(errMsg, 'error');
         }
       } catch (err) {
         showToast('Грешка при свързване със сървъра.', 'error');

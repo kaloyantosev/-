@@ -160,7 +160,7 @@ function initRoPortal() {
       window.irisCurrentAffiliate = cleanSlug;
       fetch(`/api/custom-link?checkSlug=${encodeURIComponent(cleanSlug)}&country=ro`)
         .then(r => {
-          if (!r.ok) {
+          if (r.status === 404) {
             window.irisCurrentAffiliate = null;
             showNotFoundPage();
           }
@@ -176,7 +176,7 @@ function initRoPortal() {
               window.irisCustomCommission = d.commission;
               applyCustomCommissionUi(d.commission);
             }
-          } else {
+          } else if (r.status === 404 || r.status === 410) {
             showNotFoundPage();
           }
         }).catch(() => {});
@@ -865,7 +865,11 @@ function initRoPortal() {
       if (ic) { ic.textContent = '✓'; ic.className = 'status-icon signed'; ic.style.color = '#059669'; }
     }
 
-    showToast('Contractul și Anexa 1 au fost semnate cu succes!', 'success');
+    showToast('Semnătura a fost aplicată! Ultimul pas: bifați acordurile de mai jos și apăsați „Trimite“.', 'success');
+    const confirmCard = document.querySelector('.confirmation-card');
+    if (confirmCard) {
+      setTimeout(() => confirmCard.scrollIntoView({ behavior: 'smooth', block: 'center' }), 250);
+    }
   }
 
   function resetSignatures() {
@@ -1148,10 +1152,14 @@ function initRoPortal() {
           body: JSON.stringify(payload)
         });
 
-        const resData = await response.json();
-        await new Promise(res => setTimeout(res, 400));
+        const rawText = await response.text();
+        let resData = null;
+        try {
+          resData = rawText ? JSON.parse(rawText) : null;
+        } catch (_) {}
+        await new Promise(res => setTimeout(res, 300));
 
-        if (response.ok && resData.success) {
+        if (response.ok && resData && resData.success) {
           if (loadingOverlay) loadingOverlay.style.display = 'none';
 
           const successModalOverlay = document.getElementById('successModalOverlay');
@@ -1182,7 +1190,10 @@ function initRoPortal() {
             };
           }
         } else {
-          showToast(resData.error || 'A apărut o eroare la trimiterea contractului.', 'error');
+          const errMsg = response.status === 413
+            ? 'Imaginea semnăturii este prea mare. Vă rugăm să desenați semnătura sau să încărcați o imagine mai mică.'
+            : (resData?.error || 'A apărut o eroare la trimiterea contractului. Vă rugăm să încercați din nou.');
+          showToast(errMsg, 'error');
         }
       } catch (err) {
         showToast('Eroare de conexiune la trimiterea contractului.', 'error');

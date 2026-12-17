@@ -126,7 +126,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     fetch(`/api/custom-link?checkSlug=${encodeURIComponent(cleanSlug)}&country=bg`)
       .then(async (res) => {
-        if (!res.ok) {
+        if (res.status === 404) {
           sessionStorage.removeItem('iris_affiliate_ref');
           window.irisCurrentAffiliate = null;
           showNotFoundPage();
@@ -244,9 +244,11 @@ document.addEventListener('DOMContentLoaded', () => {
             submitBtn.style.cursor = 'not-allowed';
             submitBtn.textContent = 'Линкът вече е използван';
           }
-        } else {
+        } else if (res.status === 404) {
           console.warn('[IRIS Pay] Custom token not valid or not found');
           showNotFoundPage();
+        } else {
+          console.warn('[IRIS Pay] Temporary error verifying custom token:', res.status);
         }
       })
       .catch((err) => {
@@ -982,6 +984,10 @@ document.addEventListener('DOMContentLoaded', () => {
     if (inp) {
       inp.addEventListener('input', () => {
         inp.dataset.manuallyEdited = 'true';
+        if (companyVerifyBanner && companyVerifyBanner.style.display !== 'none') {
+          isCompanyDataVerified = true;
+          companyVerifyBanner.style.display = 'none';
+        }
         if (inp === companyRepresentativeInput && typedSigInput && !typedSigInput.dataset.userEdited) {
           typedSigInput.value = inp.value.trim();
           updateTypedFontSamples(inp.value.trim());
@@ -1423,7 +1429,13 @@ document.addEventListener('DOMContentLoaded', () => {
     const step3 = document.getElementById('stepIndicator3');
     if (step3) step3.classList.add('completed');
 
-    showToast('Договорът и приложението са успешно подписани', 'success');
+    showToast('Подписът е положен! Остава последна стъпка: отбележете съгласията отдолу и натиснете „Изпрати“.', 'success');
+    const confirmCard = document.querySelector('.confirmation-card');
+    if (confirmCard) {
+      setTimeout(() => {
+        confirmCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 250);
+    }
   }
 
   function updateBadge(id, text, isSigned) {
@@ -1764,24 +1776,30 @@ document.addEventListener('DOMContentLoaded', () => {
       const websiteVal = getCombinedWebsites();
       const contactAddressVal = (document.getElementById('contactAddress')?.value || compAddress || '').trim();
 
-      // Check current affiliate ref strictly from URL / session
+      // Check current affiliate ref from URL, 2-segment /:partner/:token path, or active session
       let currentAffRef = null;
       try {
         const rawPath = window.location.pathname.replace(/^\/+|\/+$/g, '');
-        const ignored = ['login', 'dashboard', 'index.html', 'api', 'assets', 'favicon.ico'];
-        if (rawPath && !ignored.includes(rawPath.toLowerCase()) && !rawPath.includes('/')) {
-          currentAffRef = rawPath.toLowerCase().trim();
+        const ignored = ['login', 'dashboard', 'admin', 'index.html', 'api', 'assets', 'favicon.ico', 'c', 'partner', 'ro', 'podpis'];
+        const segs = rawPath.split('/').filter(Boolean);
+        if (segs.length === 1 && !ignored.includes(segs[0].toLowerCase()) && !segs[0].toLowerCase().startsWith('c-')) {
+          currentAffRef = segs[0].toLowerCase().trim();
+        } else if (segs.length === 2 && !ignored.includes(segs[0].toLowerCase())) {
+          currentAffRef = segs[0].toLowerCase().trim();
         } else {
           const urlParams = new URLSearchParams(window.location.search);
           const qRef = urlParams.get('ref') || urlParams.get('affiliate');
           if (qRef) {
             currentAffRef = qRef.toLowerCase().trim();
+          } else if (window.irisCurrentAffiliate) {
+            currentAffRef = String(window.irisCurrentAffiliate).toLowerCase().trim();
           } else {
-            currentAffRef = null;
+            const sessRef = sessionStorage.getItem('iris_affiliate_ref');
+            currentAffRef = sessRef ? sessRef.toLowerCase().trim() : null;
           }
         }
       } catch (e) {
-        currentAffRef = null;
+        currentAffRef = window.irisCurrentAffiliate || null;
       }
 
       if (window.irisCustomTokenUsed) {
@@ -1793,6 +1811,27 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         return;
       }
+
+      // Helper to show/clear inline submission error banner right above submit button
+      const showInlineSubmitError = (msg) => {
+        const wrap = document.querySelector('.submit-action-wrapper');
+        if (!wrap) return;
+        let box = document.getElementById('submitInlineErrorBox');
+        if (!msg) {
+          if (box) box.style.display = 'none';
+          return;
+        }
+        if (!box) {
+          box = document.createElement('div');
+          box.id = 'submitInlineErrorBox';
+          box.style.cssText = 'margin-bottom:12px;padding:12px 14px;border-radius:8px;background:#FEF2F2;border:1px solid #FCA5A5;color:#991B1B;font-size:13px;font-weight:600;line-height:1.45;';
+          wrap.insertBefore(box, wrap.firstChild);
+        }
+        box.textContent = msg;
+        box.style.display = 'block';
+        box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      };
+      showInlineSubmitError(null);
 
       // Asynchronous API call to /api/send-contract with DD.MM.YYYY formatted date and full vector PDF parameters
       const emailPayload = {
@@ -1813,79 +1852,101 @@ document.addEventListener('DOMContentLoaded', () => {
         customToken: window.irisCustomToken || null
       };
 
+      let submitSucceeded = false;
       try {
         const response = await fetch('/api/send-contract', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(emailPayload)
         });
-        const resData = await response.json();
-        console.log('Contract email response confirmation:', resData);
-        await new Promise(res => setTimeout(res, 400));
-      } catch (err) {
-        console.warn('Backend email API offline/dev fallback:', err);
-      } finally {
-        // Clear any stored affiliate reference
-        localStorage.removeItem('iris_affiliate_ref');
-        sessionStorage.removeItem('iris_affiliate_ref');
-        window.irisCurrentAffiliate = null;
-        window.irisCustomToken = null;
-        window.irisCustomTokenUsed = true;
+        const rawText = await response.text();
+        let resData = null;
+        try {
+          resData = rawText ? JSON.parse(rawText) : null;
+        } catch (_) {}
 
-        // Hide loading screen overlay
+        console.log('Contract email response confirmation:', response.status, resData);
+        await new Promise(res => setTimeout(res, 300));
+
+        if (!response.ok || !resData || !resData.success) {
+          const errMsg = response.status === 413
+            ? 'Файлът с подписа е твърде голям. Моля, нарисувайте подпис или качете по-малко изображение и опитайте отново.'
+            : (resData?.error || 'Възникна грешка при изпращането на договора. Данните НЕ са изпратени — моля, натиснете „Изпрати“ отново.');
+          showToast(errMsg, 'error');
+          showInlineSubmitError(errMsg);
+          return;
+        }
+
+        submitSucceeded = true;
+      } catch (err) {
+        console.error('Contract submit network error:', err);
+        const netMsg = 'Проблем с интернет връзката при изпращане. Договорът НЕ е изпратен — моля, проверете връзката и натиснете „Изпрати“ отново.';
+        showToast(netMsg, 'error');
+        showInlineSubmitError(netMsg);
+        return;
+      } finally {
+        // Always hide loading screen overlay & re-enable submit button
         if (loadingOverlay) {
           loadingOverlay.style.display = 'none';
         }
-
         if (submitBtn) {
           submitBtn.disabled = false;
-          submitBtn.innerHTML = submitBtn.dataset.originalText || 'Потвърди и изпрати договора';
+          submitBtn.innerHTML = submitBtn.dataset.originalText || 'Изпрати';
         }
+      }
 
-        // Reset all form inputs and signatures on the page
-        try {
-          const formEl = document.getElementById('merchantContractForm');
-          if (formEl && typeof formEl.reset === 'function') {
-            formEl.reset();
-          }
-          if (ctx && canvas) {
-            ctx.clearRect(0, 0, canvas.width, canvas.height);
-            hasDrawn = false;
-          }
-          isContractSigned = false;
-          isAppendixSigned = false;
-          isCompanyDataVerified = false;
-        } catch (rstErr) {
-          console.warn('Form reset error:', rstErr);
+      if (!submitSucceeded) return;
+
+      // Clear stored affiliate/custom-token references ONLY after confirmed server success
+      localStorage.removeItem('iris_affiliate_ref');
+      sessionStorage.removeItem('iris_affiliate_ref');
+      window.irisCurrentAffiliate = null;
+      window.irisCustomToken = null;
+      window.irisCustomTokenUsed = true;
+
+      // Reset all form inputs and signatures on the page
+      try {
+        const formEl = document.getElementById('merchantContractForm');
+        if (formEl && typeof formEl.reset === 'function') {
+          formEl.reset();
         }
-
-        // Show Confirmation / Success Modal
-        if (successModalOverlay) {
-          successModalOverlay.style.display = 'flex';
+        if (ctx && canvas) {
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+          hasDrawn = false;
         }
+        isContractSigned = false;
+        isAppendixSigned = false;
+        isCompanyDataVerified = false;
+      } catch (rstErr) {
+        console.warn('Form reset error:', rstErr);
+      }
 
-        showToast('Договорът и Приложение 1 са изпратени успешно!', 'success');
+      // Show Confirmation / Success Modal
+      if (successModalOverlay) {
+        successModalOverlay.style.display = 'flex';
+      }
 
-        // Automatically reload and refresh the site after 5 seconds or upon closing the modal
-        const autoReloadTimer = setTimeout(() => {
+      showToast('Договорът и Приложение 1 са изпратени успешно!', 'success');
+
+      // Automatically reload and refresh the site after 5 seconds or upon closing the modal
+      const autoReloadTimer = setTimeout(() => {
+        window.location.reload();
+      }, 5000);
+
+      if (modalCloseBtn) {
+        modalCloseBtn.onclick = () => {
+          clearTimeout(autoReloadTimer);
           window.location.reload();
-        }, 5000);
+        };
+      }
 
-        if (modalCloseBtn) {
-          modalCloseBtn.onclick = () => {
+      if (successModalOverlay) {
+        successModalOverlay.onclick = (e) => {
+          if (e.target === successModalOverlay) {
             clearTimeout(autoReloadTimer);
             window.location.reload();
-          };
-        }
-
-        if (successModalOverlay) {
-          successModalOverlay.onclick = (e) => {
-            if (e.target === successModalOverlay) {
-              clearTimeout(autoReloadTimer);
-              window.location.reload();
-            }
-          };
-        }
+          }
+        };
       }
     });
   }

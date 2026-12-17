@@ -122,6 +122,14 @@ async function fetchResendMessageId(apiKey, emailId) {
   return null;
 }
 
+function sanitizeReplyToEmail(email) {
+  if (!email || email === '—') return undefined;
+  const trimmed = String(email).trim();
+  if (!/^[\x20-\x7E]+$/.test(trimmed)) return undefined;
+  if (!/^[^\s@<>(),;:"[\]\\]+@[^\s@<>(),;:"[\]\\]+\.[a-zA-Z]{2,}$/.test(trimmed)) return undefined;
+  return trimmed;
+}
+
 async function sendViaResend({ targetEmail, contactEmail, subject, text, html, attachments = [], headers = null }) {
   const apiKey = process.env.RESEND_API_KEY;
   if (!apiKey) {
@@ -140,10 +148,11 @@ async function sendViaResend({ targetEmail, contactEmail, subject, text, html, a
     ? 'IRIS Pay <sales@irisbgsf.com>'
     : 'IRIS Pay <onboarding@resend.dev>';
   const fromAddress = process.env.EMAIL_FROM || defaultFrom;
+  const safeReplyTo = sanitizeReplyToEmail(contactEmail);
   const resendPayload = {
     from: fromAddress,
     to: [targetEmail],
-    reply_to: (contactEmail && contactEmail !== '—') ? contactEmail : undefined,
+    ...(safeReplyTo ? { reply_to: safeReplyTo } : {}),
     subject,
     text,
     html
@@ -155,36 +164,63 @@ async function sendViaResend({ targetEmail, contactEmail, subject, text, html, a
     resendPayload.headers = headers;
   }
 
-  const resendRes = await fetch('https://api.resend.com/emails', {
-    method: 'POST',
-    headers: {
-      'Authorization': `Bearer ${apiKey}`,
-      'Content-Type': 'application/json'
-    },
-    body: JSON.stringify(resendPayload)
-  });
+  const maxAttempts = 3;
+  let lastError = 'Resend error';
+  let lastStatus = 0;
 
-  console.log('Resend HTTP status:', resendRes.status, resendRes.statusText);
-  if (resendRes.ok) {
-    const resendData = await resendRes.json();
-    return {
-      success: true,
-      provider: 'resend',
-      id: resendData.id,
-      targetEmail,
-      subject,
-      hasAttachment: attachments.length > 0,
-      apiKey
-    };
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    if (attempt > 1) {
+      await new Promise(r => setTimeout(r, attempt === 2 ? 500 : 1200));
+    }
+    try {
+      const resendRes = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${apiKey}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(resendPayload)
+      });
+
+      lastStatus = resendRes.status;
+      const rawText = await resendRes.text();
+      let parsed = null;
+      try {
+        parsed = rawText ? JSON.parse(rawText) : null;
+      } catch (_) {}
+
+      console.log(`Resend HTTP status (attempt ${attempt}/${maxAttempts}):`, resendRes.status, resendRes.statusText);
+      if (resendRes.ok) {
+        return {
+          success: true,
+          provider: 'resend',
+          id: parsed?.id || null,
+          targetEmail,
+          subject,
+          hasAttachment: attachments.length > 0,
+          apiKey
+        };
+      }
+
+      lastError = parsed?.message || rawText.slice(0, 200) || `HTTP ${resendRes.status}`;
+      console.error(`[Resend] Attempt ${attempt}/${maxAttempts} failed (${resendRes.status}):`, lastError);
+
+      // Retry only on rate limit (429) or server errors (5xx)
+      if (resendRes.status !== 429 && resendRes.status < 500) {
+        break;
+      }
+    } catch (netErr) {
+      lastError = netErr.message || 'Network error calling Resend';
+      console.error(`[Resend] Attempt ${attempt}/${maxAttempts} network error:`, lastError);
+    }
   }
 
-  const errData = await resendRes.json();
-  console.warn('Resend response status:', resendRes.status, errData);
   return {
     success: false,
     provider: 'resend',
+    status: lastStatus,
     targetEmail,
-    error: errData.message || 'Resend error',
+    error: lastError,
     notice: 'За изпращане до sales@irisbgsf.com е необходимо домейнът irisbgsf.com да бъде верифициран в Resend.'
   };
 }
@@ -987,6 +1023,7 @@ export default async function handler(req, res) {
           includeProviderSignature: false,
           providerSignatureBase64: null,
           customCommission: pending.customCommission || null,
+          customClausePreset: pending.customClausePreset || null,
           partnerTerms: resolvedPartnerTerms
         };
       } else if (pendingPartnerId) {
@@ -1207,7 +1244,8 @@ export default async function handler(req, res) {
       });
 
       if (!sendResult.success) {
-        return res.status(200).json(sendResult);
+        console.error('[ApproveContract] Email dispatch failed:', sendResult);
+        return res.status(502).json(sendResult);
       }
 
       // Remove from pending review queue so it can never be sent twice
@@ -1387,6 +1425,11 @@ export default async function handler(req, res) {
         fallbackPdfBase64: pdfBase64
       });
 
+      if (!partnerSendResult.success) {
+        console.error('[PartnerSubmit] Email dispatch failed:', partnerSendResult);
+        return res.status(502).json(partnerSendResult);
+      }
+
       return res.status(200).json(partnerSendResult);
     }
 
@@ -1401,19 +1444,6 @@ export default async function handler(req, res) {
 
       const displayDate = formatBulgarianDate(contractDate);
       const contractKind = refCode ? 'from_partner' : 'direct';
-
-      if (validatedCustomLink) {
-        try {
-          await useCustomLink({
-            token: validatedCustomLink.token,
-            companyName,
-            companyEik,
-            contractId: null
-          });
-        } catch (useErr) {
-          console.warn('Error marking custom link as used:', useErr);
-        }
-      }
 
       const pendingEntry = await recordPendingContract({
         contractKind,
@@ -1438,7 +1468,22 @@ export default async function handler(req, res) {
         partnerTerms: null
       });
 
+      // Mark one-time custom link as used ONLY AFTER contract is safely persisted in store
+      if (validatedCustomLink) {
+        try {
+          await useCustomLink({
+            token: validatedCustomLink.token,
+            companyName,
+            companyEik,
+            contractId: pendingEntry.id
+          });
+        } catch (useErr) {
+          console.warn('Error marking custom link as used:', useErr);
+        }
+      }
+
       // Send lightweight notification to sales with dashboard link (no PDF attached yet)
+      let emailAlertDelivered = false;
       try {
         const alertRecipient = await resolveSalesRecipientEmail(false);
         const dashboardUrl = resolveDashboardUrl(req);
@@ -1455,22 +1500,36 @@ export default async function handler(req, res) {
           partnerDisplayName,
           customCommission
         });
-        if (alertRes && (alertRes.messageId || alertRes.subject)) {
+        emailAlertDelivered = Boolean(alertRes && alertRes.success);
+        if (!emailAlertDelivered) {
+          console.error('[Pending Review] CRITICAL: Sales alert email failed for', companyName, alertRes);
+          await updatePendingContractEmailMeta(pendingEntry.id, {
+            emailAlertFailed: true,
+            emailAlertError: alertRes?.error || 'Resend dispatch failed'
+          });
+        } else if (alertRes.messageId || alertRes.subject) {
           await updatePendingContractEmailMeta(pendingEntry.id, {
             notificationMessageId: alertRes.messageId || null,
             notificationSubject: alertRes.subject || null
           });
         }
       } catch (alertErr) {
-        console.warn('[Pending Review] Could not dispatch sales alert email:', alertErr);
+        console.error('[Pending Review] CRITICAL: Could not dispatch sales alert email:', alertErr);
+        try {
+          await updatePendingContractEmailMeta(pendingEntry.id, {
+            emailAlertFailed: true,
+            emailAlertError: alertErr.message || 'Exception dispatching email'
+          });
+        } catch (_) {}
       }
 
-      console.log(`[Pending Review] Stored ${contractKind} contract "${companyName}" (${pendingEntry.id}) awaiting dashboard approval.`);
+      console.log(`[Pending Review] Stored ${contractKind} contract "${companyName}" (${pendingEntry.id}) awaiting dashboard approval. emailAlertDelivered=${emailAlertDelivered}`);
       return res.status(200).json({
         success: true,
         pendingApproval: true,
         pendingId: pendingEntry.id,
         contractKind,
+        emailAlertDelivered,
         message: 'Договорът е получен успешно и изчаква проверка и подпис от екипа на IRIS Pay.'
       });
     }
@@ -1514,19 +1573,6 @@ export default async function handler(req, res) {
       console.warn('Could not record contract attribution:', attErr);
     }
 
-    if (validatedCustomLink) {
-      try {
-        await useCustomLink({
-          token: validatedCustomLink.token,
-          companyName,
-          companyEik,
-          contractId: attribution?.id || null
-        });
-      } catch (useErr) {
-        console.warn('Error marking custom link as used:', useErr);
-      }
-    }
-
     let targetEmail = 'sales@irisbgsf.com';
     try {
       const settings = await getSettings();
@@ -1536,7 +1582,7 @@ export default async function handler(req, res) {
       targetEmail = 'sales@irisbgsf.com';
     }
 
-    const displayDate = String(contractDate || '').trim() || new Date().toISOString().slice(0, 10);
+    const displayDate = roDisplayDate;
     const result = await generateAndSendContractEmail({
       isRo: true,
       isPartner: false,
@@ -1559,6 +1605,24 @@ export default async function handler(req, res) {
       partnerDisplayName,
       fallbackPdfBase64: pdfBase64
     });
+
+    if (!result.success) {
+      console.error('[RoSubmit] Email dispatch failed:', result);
+      return res.status(502).json(result);
+    }
+
+    if (validatedCustomLink) {
+      try {
+        await useCustomLink({
+          token: validatedCustomLink.token,
+          companyName,
+          companyEik,
+          contractId: attribution?.id || null
+        });
+      } catch (useErr) {
+        console.warn('Error marking custom link as used:', useErr);
+      }
+    }
 
     try {
       await recordPendingRoNotification({

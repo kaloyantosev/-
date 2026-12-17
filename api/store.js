@@ -11,6 +11,7 @@
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
+import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -60,57 +61,132 @@ export function getKvConfig() {
 }
 
 const KV_STORE_KEY = 'iris_affiliates_store_v1';
+const KV_SIG_REF_PREFIX = 'kvref:';
+const KV_SIG_OFFLOAD_MIN_BYTES = 2048;
+const sigBlobCache = new Map();
+
+async function kvCommand(cmdArr, retries = 1) {
+  const kv = getKvConfig();
+  if (!kv) return { ok: false, unconfigured: true, result: null, error: 'KV not configured' };
+
+  let lastErr = null;
+  let lastStatus = 0;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    if (attempt > 0) {
+      await new Promise(r => setTimeout(r, 300 * attempt));
+    }
+    try {
+      const res = await fetch(`${kv.url}`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${kv.token}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(cmdArr)
+      });
+      lastStatus = res.status;
+      if (!res.ok) {
+        const errTxt = await res.text().catch(() => '');
+        lastErr = `HTTP ${res.status}: ${errTxt.slice(0, 200)}`;
+        if (res.status >= 500 || res.status === 429) continue;
+        return { ok: false, status: res.status, result: null, error: lastErr };
+      }
+      const json = await res.json();
+      return { ok: true, status: res.status, result: json ? json.result : null, error: null };
+    } catch (err) {
+      lastErr = err.message || 'Network error';
+    }
+  }
+  return { ok: false, status: lastStatus, result: null, error: lastErr || 'KV request failed' };
+}
+
+async function offloadSingleSig(val) {
+  if (!val || typeof val !== 'string') return val;
+  if (val.startsWith(KV_SIG_REF_PREFIX)) return val;
+  if (val.length < KV_SIG_OFFLOAD_MIN_BYTES) return val;
+  const hash = crypto.createHash('sha256').update(val).digest('hex').slice(0, 20);
+  const kvKey = `iris_sig:${hash}`;
+  const setRes = await kvCommand(['SET', kvKey, val], 1);
+  if (!setRes.ok) {
+    throw new Error(`Неуспешен запис на подпис в облачната база (${setRes.error})`);
+  }
+  sigBlobCache.set(kvKey, val);
+  return KV_SIG_REF_PREFIX + kvKey;
+}
+
+async function resolveSigRef(val) {
+  if (!val || typeof val !== 'string' || !val.startsWith(KV_SIG_REF_PREFIX)) return val;
+  const kvKey = val.slice(KV_SIG_REF_PREFIX.length);
+  if (sigBlobCache.has(kvKey)) return sigBlobCache.get(kvKey);
+  const getRes = await kvCommand(['GET', kvKey], 1);
+  if (getRes.ok && typeof getRes.result === 'string') {
+    sigBlobCache.set(kvKey, getRes.result);
+    return getRes.result;
+  }
+  return null;
+}
+
+async function offloadSignaturesToKv(data) {
+  if (!getKvConfig() || !data || typeof data !== 'object') return;
+  if (data.providerSignatureBase64) {
+    data.providerSignatureBase64 = await offloadSingleSig(data.providerSignatureBase64);
+  }
+  if (Array.isArray(data.pendingContracts)) {
+    for (const pc of data.pendingContracts) {
+      if (pc && pc.signatureImageBase64) {
+        pc.signatureImageBase64 = await offloadSingleSig(pc.signatureImageBase64);
+      }
+    }
+  }
+  if (Array.isArray(data.pendingPartners)) {
+    for (const pp of data.pendingPartners) {
+      if (pp && pp.contractSnapshot && pp.contractSnapshot.signatureImageBase64) {
+        pp.contractSnapshot.signatureImageBase64 = await offloadSingleSig(pp.contractSnapshot.signatureImageBase64);
+      }
+    }
+  }
+  if (Array.isArray(data.contracts)) {
+    for (const c of data.contracts) {
+      if (c && c.contractData && c.contractData.signatureImageBase64) {
+        c.contractData.signatureImageBase64 = await offloadSingleSig(c.contractData.signatureImageBase64);
+      }
+    }
+  }
+}
 
 async function fetchFromKv() {
   const kv = getKvConfig();
-  if (!kv) return null;
+  if (!kv) return { configured: false, ok: false, data: null };
 
+  const res = await kvCommand(['GET', KV_STORE_KEY], 1);
+  if (!res.ok) {
+    console.error('[Store] Failed fetching from Vercel KV:', res.error);
+    return { configured: true, ok: false, data: null, error: res.error };
+  }
+  if (!res.result) {
+    return { configured: true, ok: true, data: null };
+  }
   try {
-    const res = await fetch(`${kv.url}`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${kv.token}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify(["GET", KV_STORE_KEY])
-    });
-    if (!res.ok) return null;
-    const json = await res.json();
-    if (json && json.result) {
-      const parsed = typeof json.result === 'string' ? JSON.parse(json.result) : json.result;
-      return parsed;
-    }
-    return null;
-  } catch (err) {
-    console.warn('[Store] Warning fetching from Vercel KV:', err.message);
-    return null;
+    const parsed = typeof res.result === 'string' ? JSON.parse(res.result) : res.result;
+    return { configured: true, ok: true, data: parsed };
+  } catch (parseErr) {
+    console.error('[Store] Failed parsing KV store JSON:', parseErr.message);
+    return { configured: true, ok: false, data: null, error: parseErr.message };
   }
 }
 
 async function saveToKv(data) {
   const kv = getKvConfig();
-  if (!kv) return false;
+  if (!kv) return { configured: false, ok: false };
 
-  try {
-    const serialized = JSON.stringify(data);
-    const res = await fetch(`${kv.url}`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${kv.token}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify(["SET", KV_STORE_KEY, serialized])
-    });
-    if (!res.ok) {
-      const errTxt = await res.text();
-      console.warn('[Store] Upstash KV save error:', res.status, errTxt);
-      return false;
-    }
-    return true;
-  } catch (err) {
-    console.warn('[Store] Warning saving to Vercel KV:', err.message);
-    return false;
+  await offloadSignaturesToKv(data);
+  const serialized = JSON.stringify(data);
+  const res = await kvCommand(['SET', KV_STORE_KEY, serialized], 1);
+  if (!res.ok) {
+    console.error('[Store] Upstash KV save error:', res.status, res.error, `(payload bytes=${Buffer.byteLength(serialized, 'utf8')})`);
+    return { configured: true, ok: false, error: res.error };
   }
+  return { configured: true, ok: true, bytes: Buffer.byteLength(serialized, 'utf8') };
 }
 
 /**
@@ -118,9 +194,23 @@ async function saveToKv(data) {
  */
 export async function loadStore() {
   // 1. Try Vercel KV cloud storage first if configured
-  const kvData = await fetchFromKv();
-  if (kvData && Array.isArray(kvData.affiliates)) {
-    cachedStore = ensureStoreArrays(kvData);
+  const kvRes = await fetchFromKv();
+  if (kvRes.configured) {
+    if (!kvRes.ok) {
+      // Never silently fall back to an empty store when KV is configured (would overwrite prod data on next save!)
+      throw new Error(`Временна грешка при връзка с базата данни (${kvRes.error || 'KV unavailable'}).`);
+    }
+    if (kvRes.data && Array.isArray(kvRes.data.affiliates)) {
+      cachedStore = ensureStoreArrays(kvRes.data);
+      return cachedStore;
+    }
+    // KV is reachable and key does not exist yet -> initialize cleanly
+    cachedStore = ensureStoreArrays({
+      affiliates: DEFAULT_AFFILIATES.slice(),
+      contracts: DEFAULT_CONTRACTS.slice(),
+      customLinks: [],
+      updatedAt: new Date().toISOString()
+    });
     return cachedStore;
   }
 
@@ -150,12 +240,12 @@ export async function loadStore() {
     // ignore
   }
 
-  cachedStore = {
-    affiliates: DEFAULT_AFFILIATES,
-    contracts: DEFAULT_CONTRACTS,
+  cachedStore = ensureStoreArrays({
+    affiliates: DEFAULT_AFFILIATES.slice(),
+    contracts: DEFAULT_CONTRACTS.slice(),
     customLinks: [],
     updatedAt: new Date().toISOString()
-  };
+  });
   return cachedStore;
 }
 
@@ -343,14 +433,18 @@ function ensureStoreArrays(st) {
  * Save store data safely to Vercel KV and disk fallback
  */
 export async function saveStore(data) {
-  cachedStore = data;
   data.updatedAt = new Date().toISOString();
 
-  // 1. Save to Vercel KV cloud if configured
-  const savedKv = await saveToKv(data);
-  if (savedKv) {
-    console.log('[Store] Successfully persisted to Vercel KV cloud storage.');
+  // 1. Save to Vercel KV cloud if configured — FAIL LOUDLY if KV persistence fails!
+  const kvSave = await saveToKv(data);
+  if (kvSave.configured) {
+    if (!kvSave.ok) {
+      throw new Error(`Грешка при запис в базата данни (${kvSave.error || 'KV write failed'}). Моля, опитайте отново.`);
+    }
+    console.log(`[Store] Successfully persisted to Vercel KV cloud storage (${kvSave.bytes} bytes).`);
   }
+
+  cachedStore = data;
 
   // 2. Backup to /tmp or local file
   const serialized = JSON.stringify(data, null, 2);
@@ -1032,7 +1126,13 @@ export async function getAllContracts(arg = null) {
 export async function getContractById(id) {
   if (!id) return null;
   const store = await loadStore();
-  return (store.contracts || []).find(c => c.id === id) || null;
+  const found = (store.contracts || []).find(c => c.id === id) || null;
+  if (!found) return null;
+  if (found.contractData && found.contractData.signatureImageBase64) {
+    const resolvedSig = await resolveSigRef(found.contractData.signatureImageBase64);
+    return { ...found, contractData: { ...found.contractData, signatureImageBase64: resolvedSig } };
+  }
+  return found;
 }
 
 /**
@@ -1082,7 +1182,13 @@ export async function getPendingPartners() {
 export async function getPendingPartnerById(id) {
   if (!id) return null;
   const store = await loadStore();
-  return (store.pendingPartners || []).find(p => p.id === id) || null;
+  const found = (store.pendingPartners || []).find(p => p.id === id) || null;
+  if (!found) return null;
+  if (found.contractSnapshot && found.contractSnapshot.signatureImageBase64) {
+    const resolvedSig = await resolveSigRef(found.contractSnapshot.signatureImageBase64);
+    return { ...found, contractSnapshot: { ...found.contractSnapshot, signatureImageBase64: resolvedSig } };
+  }
+  return found;
 }
 
 /**
@@ -1227,22 +1333,39 @@ export async function recordPendingContract(payload) {
 
 export async function getPendingContracts() {
   const store = await loadStore();
-  return (store.pendingContracts || []).slice();
+  const list = (store.pendingContracts || []).slice();
+  return Promise.all(list.map(async (c) => {
+    if (c && c.signatureImageBase64 && String(c.signatureImageBase64).startsWith(KV_SIG_REF_PREFIX)) {
+      const resolvedSig = await resolveSigRef(c.signatureImageBase64);
+      return { ...c, signatureImageBase64: resolvedSig };
+    }
+    return c;
+  }));
 }
 
 export async function getPendingContractById(id) {
   if (!id) return null;
   const store = await loadStore();
-  return (store.pendingContracts || []).find(c => c.id === id) || null;
+  const found = (store.pendingContracts || []).find(c => c.id === id) || null;
+  if (!found) return null;
+  if (found.signatureImageBase64 && String(found.signatureImageBase64).startsWith(KV_SIG_REF_PREFIX)) {
+    const resolvedSig = await resolveSigRef(found.signatureImageBase64);
+    return { ...found, signatureImageBase64: resolvedSig };
+  }
+  return found;
 }
 
-export async function updatePendingContractEmailMeta(id, { notificationMessageId = null, notificationSubject = null } = {}) {
+export async function updatePendingContractEmailMeta(id, { notificationMessageId = null, notificationSubject = null, emailAlertFailed = false, emailAlertError = null } = {}) {
   if (!id) return null;
   const store = await loadStore();
   const target = (store.pendingContracts || []).find(c => c.id === id);
   if (!target) return null;
   if (notificationMessageId) target.notificationMessageId = notificationMessageId;
   if (notificationSubject) target.notificationSubject = notificationSubject;
+  if (emailAlertFailed) {
+    target.emailAlertFailed = true;
+    target.emailAlertError = emailAlertError || 'Unknown email dispatch error';
+  }
   await saveStore(store);
   return target;
 }
@@ -1265,9 +1388,12 @@ export async function deletePendingContract({ id }) {
  */
 export async function getProviderSignatureState() {
   const store = await loadStore();
+  const resolvedSig = store.providerSignatureBase64
+    ? await resolveSigRef(store.providerSignatureBase64)
+    : null;
   return {
     locked: Boolean(store.providerSignatureLocked),
-    signatureImageBase64: store.providerSignatureBase64 || null,
+    signatureImageBase64: resolvedSig || null,
     createdAt: store.providerSignatureCreatedAt || null
   };
 }

@@ -308,33 +308,39 @@ async function send2FaEmail({ to, code, role = 'sales' }) {
 </html>
   `.trim();
 
-  try {
-    const defaultFrom = (finalTo && String(finalTo).includes('@irisbgsf.com'))
-      ? 'IRIS Pay Security <sales@irisbgsf.com>'
-      : 'IRIS Pay Security <onboarding@resend.dev>';
-    const fromAddress = process.env.EMAIL_FROM || defaultFrom;
+  const defaultFrom = (finalTo && String(finalTo).includes('@irisbgsf.com'))
+    ? 'IRIS Pay Security <sales@irisbgsf.com>'
+    : 'IRIS Pay Security <onboarding@resend.dev>';
+  const fromAddress = process.env.EMAIL_FROM || defaultFrom;
 
-    const res = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${apiKey}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
-        from: fromAddress,
-        to: [finalTo],
-        subject: emailSubject,
-        text: `Вашият код за сигурност в IRIS Pay Сайт за Договори е: ${code} (валиден 10 минути).`,
-        html
-      })
-    });
-    const resText = await res.text();
-    console.log('[2FA Email Resend status]:', res.status, resText);
-    return res.ok;
-  } catch (err) {
-    console.error('[2FA Email Error]:', err);
-    return false;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    if (attempt > 1) {
+      await new Promise(r => setTimeout(r, 500));
+    }
+    try {
+      const res = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${apiKey}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          from: fromAddress,
+          to: [finalTo],
+          subject: emailSubject,
+          text: `Вашият код за сигурност в IRIS Pay Сайт за Договори е: ${code} (валиден 10 минути).`,
+          html
+        })
+      });
+      const resText = await res.text();
+      console.log(`[2FA Email Resend status attempt ${attempt}]:`, res.status, resText);
+      if (res.ok) return true;
+      if (res.status !== 429 && res.status < 500) return false;
+    } catch (err) {
+      console.error(`[2FA Email Error attempt ${attempt}]:`, err);
+    }
   }
+  return false;
 }
 
 export function extractToken(req) {
@@ -508,7 +514,10 @@ export default async function handler(req, res) {
         targetEmail = getResolved2FaEmail(null);
       }
     }
-    await send2FaEmail({ to: targetEmail, code: newCode, role });
+    const sent = await send2FaEmail({ to: targetEmail, code: newCode, role });
+    if (!sent) {
+      return res.status(502).json({ error: 'Грешка при изпращане на кода за сигурност по имейл. Опитайте отново след момент.' });
+    }
 
     const newTicket = create2FaTicket(email, newCode, role);
     return res.status(200).json({
@@ -624,7 +633,10 @@ export default async function handler(req, res) {
       }
 
       console.log(`[Security] Admin login step 1 passed for ${inputUser}. Sending 2FA code to ${target2FaEmail}`);
-      await send2FaEmail({ to: target2FaEmail, code, role: 'admin' });
+      const sentAdmin = await send2FaEmail({ to: target2FaEmail, code, role: 'admin' });
+      if (!sentAdmin) {
+        return res.status(502).json({ error: 'Грешка при изпращане на кода за сигурност по имейл. Опитайте отново.' });
+      }
 
       const ticket = create2FaTicket('admin', code, 'admin');
 
@@ -690,7 +702,10 @@ export default async function handler(req, res) {
       }
 
       console.log(`[Security] Sales login step 1 passed for ${inputUser}. Sending 2FA code to ${target2FaEmail}`);
-      await send2FaEmail({ to: target2FaEmail, code });
+      const sentSales = await send2FaEmail({ to: target2FaEmail, code });
+      if (!sentSales) {
+        return res.status(502).json({ error: 'Грешка при изпращане на кода за сигурност по имейл. Опитайте отново.' });
+      }
 
       const ticket = create2FaTicket(VALID_SALES_EMAIL, code);
 
@@ -747,7 +762,10 @@ export default async function handler(req, res) {
 
       const code = String(Math.floor(100000 + Math.random() * 900000));
       console.log(`[Security] RO Sales login step 1 passed for ${inputUser}. Sending 2FA code to ${VALID_RO_SALES_EMAIL}`);
-      await send2FaEmail({ to: VALID_RO_SALES_EMAIL, code });
+      const sentRo = await send2FaEmail({ to: VALID_RO_SALES_EMAIL, code });
+      if (!sentRo) {
+        return res.status(502).json({ error: 'Eroare la trimiterea codului de securitate pe e-mail. Încercați din nou.' });
+      }
 
       const ticket = create2FaTicket(VALID_RO_SALES_EMAIL, code);
 
