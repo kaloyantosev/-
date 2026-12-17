@@ -988,12 +988,12 @@
       <table class="data-table">
         <thead>
           <tr>
-            <th style="width: 22%;">Партньор</th>
-            <th style="width: 26%;">Affiliate Линк</th>
-            <th style="width: 14%; text-align: center;">Докарани договори</th>
-            <th style="width: 13%;">Последен договор</th>
-            <th style="width: 15%; text-align: center;">Създай друга комисионна</th>
-            <th style="width: 10%; text-align: right;">Действия</th>
+            <th style="width: 19%;">Партньор</th>
+            <th style="width: 24%;">Affiliate Линк</th>
+            <th style="width: 22%; text-align: center;">Отваряния / Опити / Подписани</th>
+            <th style="width: 12%;">Последен договор</th>
+            <th style="width: 14%; text-align: center;">Създай друга комисионна</th>
+            <th style="width: 9%; text-align: right;">Действия</th>
           </tr>
         </thead>
         <tbody id="partnersTableBody">
@@ -1580,6 +1580,11 @@
         const fullUrl = getFullAffiliateUrl(aff.slug);
         const count = aff.contractCount || 0;
         const total = aff.totalContractCount || 0;
+        const pending = aff.pendingCount || 0;
+        const opens = aff.opens || 0;
+        const attempts = aff.attempts || 0;
+        const hasAttemptGap = attempts > (total + pending);
+        const pendingSuffix = pending > 0 ? ` (+${pending} чакащи)` : '';
         const tr = document.createElement('tr');
 
         tr.innerHTML = `
@@ -1595,9 +1600,14 @@
             </div>
           </td>
           <td style="text-align: center;">
-            <span class="contracts-count-badge ${count > 0 ? 'has-contracts' : ''}" title="Общо за всички времена: ${total}">
-              ${count}
-            </span>
+            <div style="display:flex; flex-direction:column; align-items:center; gap:4px;">
+              <span class="contracts-count-badge ${count > 0 ? 'has-contracts' : ''}" title="Подписани в периода: ${count} | Общо за всички времена: ${total}${pendingSuffix}">
+                ${count}
+              </span>
+              <div style="font-size: 11.5px; color: #475569; white-space: nowrap; line-height: 1.3;" title="Общо отваряния на линка / кликове на „Изпрати“ / подписани договори${pendingSuffix}">
+                <strong>${opens}</strong> отваряния / <strong style="${hasAttemptGap ? 'color:#B45309;' : ''}">${attempts}</strong> опита / <strong>${total}</strong> подписани${pending > 0 ? ` <span style="color:#2563EB;font-weight:600;">(+${pending})</span>` : ''}
+              </div>
+            </div>
           </td>
           <td>
             <span style="font-size: 12.5px; color: var(--text-muted);">

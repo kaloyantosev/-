@@ -800,7 +800,7 @@
             <tr>
               <th>Partener</th>
               <th>Link Partener</th>
-              <th style="text-align: center;">Contracte Semnate</th>
+              <th style="text-align: center;">Deschideri / Încercări / Semnate</th>
               <th>Ultimul Contract</th>
               <th style="text-align: center;">Comision Personalizat</th>
               <th style="text-align: right;">Detalii</th>
@@ -1196,6 +1196,9 @@
         const fullUrl = getFullAffiliateUrl(aff.slug);
         const count = aff.contractCount || 0;
         const total = aff.totalContractCount || 0;
+        const opens = aff.opens || 0;
+        const attempts = aff.attempts || 0;
+        const hasAttemptGap = attempts > total;
         const tr = document.createElement('tr');
 
         tr.innerHTML = `
@@ -1211,9 +1214,14 @@
             </div>
           </td>
           <td style="text-align: center;">
-            <span class="contracts-count-badge ${count > 0 ? 'has-contracts' : ''}" title="Total istoric: ${total}">
-              ${count}
-            </span>
+            <div style="display:flex; flex-direction:column; align-items:center; gap:4px;">
+              <span class="contracts-count-badge ${count > 0 ? 'has-contracts' : ''}" title="Total istoric: ${total}">
+                ${count}
+              </span>
+              <div style="font-size: 11.5px; color: #475569; white-space: nowrap; line-height: 1.3;" title="Deschideri link / clicuri pe Trimite / contracte semnate">
+                <strong>${opens}</strong> deschideri / <strong style="${hasAttemptGap ? 'color:#B45309;' : ''}">${attempts}</strong> încercări / <strong>${total}</strong> semnate
+              </div>
+            </div>
           </td>
           <td>
             <span style="font-size: 12.5px; color: var(--text-muted);">

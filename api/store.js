@@ -61,6 +61,7 @@ export function getKvConfig() {
 }
 
 const KV_STORE_KEY = 'iris_affiliates_store_v1';
+const KV_PARTNER_STATS_KEY = 'iris_partner_stats_v1';
 const KV_SIG_REF_PREFIX = 'kvref:';
 const KV_SIG_OFFLOAD_MIN_BYTES = 2048;
 const sigBlobCache = new Map();
@@ -258,6 +259,7 @@ function ensureStoreArrays(st) {
   if (!Array.isArray(st.pendingContracts)) st.pendingContracts = [];
   if (!Array.isArray(st.partnerLinks)) st.partnerLinks = [];
   if (!Array.isArray(st.pendingRoNotifications)) st.pendingRoNotifications = [];
+  if (!st.partnerStats || typeof st.partnerStats !== 'object') st.partnerStats = {};
 
   if (!st.demoContractSeeded) {
     const demoClientSvg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 260 80" fill="none" stroke="#000000" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M 20 52 C 36 18, 52 60, 74 28 C 88 12, 98 56, 126 30 C 148 16, 168 54, 198 32 C 216 20, 228 42, 242 28"/><path d="M 28 64 Q 130 56 230 62" stroke-width="1.6"/></svg>';
@@ -523,10 +525,81 @@ export function sanitizeSlug(input) {
 }
 
 /**
+ * Atomically track a partner referral link event ('open' or 'attempt')
+ * Uses Redis HINCRBY on a separate hash key so pageviews/submits never race on iris_affiliates_store_v1.
+ */
+export async function trackPartnerEvent({ slug, country = 'bg', event = 'open' }) {
+  const cleanSlug = String(slug || '').toLowerCase().trim();
+  if (!cleanSlug) return null;
+  const targetCountry = String(country || 'bg').toLowerCase() === 'ro' ? 'ro' : 'bg';
+  const metric = event === 'attempt' ? 'attempts' : 'opens';
+  const field = `${targetCountry}:${cleanSlug}:${metric}`;
+
+  if (getKvConfig()) {
+    const res = await kvCommand(['HINCRBY', KV_PARTNER_STATS_KEY, field, 1], 1);
+    if (!res.ok) {
+      console.warn('[Store] Failed to track partner stat in KV:', field, res.error);
+      return null;
+    }
+    return { field, value: Number(res.result) || 0 };
+  }
+
+  // Local dev fallback (no KV)
+  const store = await loadStore();
+  if (!store.partnerStats || typeof store.partnerStats !== 'object') {
+    store.partnerStats = {};
+  }
+  store.partnerStats[field] = (Number(store.partnerStats[field]) || 0) + 1;
+  await saveStore(store);
+  return { field, value: store.partnerStats[field] };
+}
+
+/**
+ * Fetch all partner open/attempt stats in a single Redis HGETALL call.
+ * Returns a map: { "bg:slug": { opens: N, attempts: M }, ... }
+ */
+export async function getAllPartnerStats(localStore = null) {
+  const statsMap = {};
+  const addEntry = (field, rawVal) => {
+    const parts = String(field || '').split(':');
+    if (parts.length < 3) return;
+    const metric = parts.pop();
+    const country = parts.shift();
+    const slug = parts.join(':').toLowerCase();
+    const key = `${country}:${slug}`;
+    if (!statsMap[key]) statsMap[key] = { opens: 0, attempts: 0 };
+    const num = Number(rawVal) || 0;
+    if (metric === 'opens') statsMap[key].opens = num;
+    if (metric === 'attempts') statsMap[key].attempts = num;
+  };
+
+  if (getKvConfig()) {
+    const res = await kvCommand(['HGETALL', KV_PARTNER_STATS_KEY], 1);
+    if (res.ok && res.result) {
+      if (Array.isArray(res.result)) {
+        for (let i = 0; i < res.result.length - 1; i += 2) {
+          addEntry(res.result[i], res.result[i + 1]);
+        }
+      } else if (typeof res.result === 'object') {
+        Object.entries(res.result).forEach(([k, v]) => addEntry(k, v));
+      }
+    }
+    return statsMap;
+  }
+
+  const st = localStore || await loadStore();
+  if (st && st.partnerStats && typeof st.partnerStats === 'object') {
+    Object.entries(st.partnerStats).forEach(([k, v]) => addEntry(k, v));
+  }
+  return statsMap;
+}
+
+/**
  * Get all affiliates with dynamic contract counters based on filters
  */
 export async function getAffiliatesData({ month = '', fromDate = '', toDate = '', search = '', country = 'bg' } = {}) {
   const store = await loadStore();
+  const partnerStatsMap = await getAllPartnerStats(store);
   const searchLower = (search || '').trim().toLowerCase();
   const targetCountry = String(country || 'bg').toLowerCase();
 
@@ -588,15 +661,28 @@ export async function getAffiliatesData({ month = '', fromDate = '', toDate = ''
       })
       .sort((a, b) => new Date(b.date) - new Date(a.date))[0];
 
+    const affCountry = aff.country === 'ro' ? 'ro' : 'bg';
+    const statBucket = partnerStatsMap[`${affCountry}:${aff.slug.toLowerCase()}`] || { opens: 0, attempts: 0 };
+    const pendingCount = affCountry === 'ro'
+      ? 0
+      : (store.pendingContracts || []).filter(pc =>
+          !pc.isDemo &&
+          pc.affiliateRef &&
+          String(pc.affiliateRef).toLowerCase().trim() === aff.slug.toLowerCase()
+        ).length;
+
     return {
       id: aff.id,
       name: aff.name,
       slug: aff.slug,
-      country: aff.country || 'bg',
+      country: affCountry,
       createdAt: aff.createdAt,
       active: aff.active !== false,
       contractCount: affContracts.length,
       totalContractCount: totalAllTime,
+      pendingCount,
+      opens: statBucket.opens || 0,
+      attempts: statBucket.attempts || 0,
       lastContractDate: latestContract ? latestContract.date : null,
       contracts: affContracts.map(toPublicContractItem)
     };

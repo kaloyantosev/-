@@ -19,7 +19,8 @@ import {
   getPartnerLink,
   listPartnerLinks,
   deletePartnerLink,
-  findAffiliateBySlug
+  findAffiliateBySlug,
+  trackPartnerEvent
 } from './store.js';
 
 export default async function handler(req, res) {
@@ -31,7 +32,7 @@ export default async function handler(req, res) {
     return res.status(200).end();
   }
 
-  // 1a-0. PUBLIC GET with checkSlug: Verify if an affiliate partner slug exists
+  // 1a-0. PUBLIC GET with checkSlug: Verify if an affiliate partner slug exists (+ optional open tracking)
   if (req.method === 'GET' && req.query?.checkSlug) {
     try {
       const country = String(req.query.country || 'bg').toLowerCase() === 'ro' ? 'ro' : 'bg';
@@ -39,10 +40,40 @@ export default async function handler(req, res) {
       if (!affiliate) {
         return res.status(404).json({ valid: false, error: 'Not found' });
       }
+      if (req.query?.trackOpen === '1') {
+        try {
+          await trackPartnerEvent({ slug: affiliate.slug, country, event: 'open' });
+        } catch (trackErr) {
+          console.warn('[TrackOpen] non-fatal error:', trackErr.message);
+        }
+      }
       return res.status(200).json({ valid: true, affiliate });
     } catch (err) {
       console.error('Error checking affiliate slug:', err);
       return res.status(500).json({ valid: false, error: 'Database error' });
+    }
+  }
+
+  // 1a-1. PUBLIC GET/POST with trackAttempt=1: Atomically count "Изпрати" / "Trimite" click for a registered partner
+  if ((req.method === 'GET' || req.method === 'POST') && req.query?.trackAttempt === '1') {
+    try {
+      const body = (req.method === 'POST' && req.body)
+        ? (typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body)
+        : {};
+      const slug = req.query?.slug || body?.slug || '';
+      const country = String(req.query?.country || body?.country || 'bg').toLowerCase() === 'ro' ? 'ro' : 'bg';
+      if (!slug) {
+        return res.status(400).json({ ok: false, error: 'Missing slug' });
+      }
+      const affiliate = await findAffiliateBySlug({ slug, country });
+      if (!affiliate) {
+        return res.status(404).json({ ok: false, error: 'Partner not found' });
+      }
+      const tracked = await trackPartnerEvent({ slug: affiliate.slug, country, event: 'attempt' });
+      return res.status(200).json({ ok: true, tracked });
+    } catch (err) {
+      console.warn('[TrackAttempt] error:', err.message);
+      return res.status(500).json({ ok: false, error: 'Tracking error' });
     }
   }
 

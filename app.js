@@ -124,9 +124,15 @@ document.addEventListener('DOMContentLoaded', () => {
     window.irisCurrentAffiliate = cleanSlug;
     console.log('[IRIS Pay] Affiliate partner detected:', cleanSlug);
 
-    fetch(`/api/custom-link?checkSlug=${encodeURIComponent(cleanSlug)}&country=bg`)
+    const openTrackKey = `iris_open_tracked_bg_${cleanSlug}`;
+    const shouldTrackOpen = !sessionStorage.getItem(openTrackKey);
+    const checkUrl = `/api/custom-link?checkSlug=${encodeURIComponent(cleanSlug)}&country=bg${shouldTrackOpen ? '&trackOpen=1' : ''}`;
+
+    fetch(checkUrl)
       .then(async (res) => {
-        if (res.status === 404) {
+        if (res.ok && shouldTrackOpen) {
+          sessionStorage.setItem(openTrackKey, '1');
+        } else if (res.status === 404) {
           sessionStorage.removeItem('iris_affiliate_ref');
           window.irisCurrentAffiliate = null;
           showNotFoundPage();
@@ -165,8 +171,14 @@ document.addEventListener('DOMContentLoaded', () => {
 
             // If this token was created for a specific partner, remember that partner
             if (data.partnerSlug) {
-              window.irisCurrentAffiliate = data.partnerSlug;
-              sessionStorage.setItem('iris_affiliate_ref', data.partnerSlug);
+              const pSlugClean = String(data.partnerSlug).toLowerCase().trim();
+              window.irisCurrentAffiliate = pSlugClean;
+              sessionStorage.setItem('iris_affiliate_ref', pSlugClean);
+              const openTrackKey = `iris_open_tracked_bg_${pSlugClean}`;
+              if (!sessionStorage.getItem(openTrackKey)) {
+                sessionStorage.setItem(openTrackKey, '1');
+                fetch(`/api/custom-link?checkSlug=${encodeURIComponent(pSlugClean)}&country=bg&trackOpen=1`, { keepalive: true }).catch(() => {});
+              }
             }
 
             if (data.customClausePreset === 'client_terms_v1') {
@@ -1833,6 +1845,17 @@ document.addEventListener('DOMContentLoaded', () => {
       };
       showInlineSubmitError(null);
 
+      // Track partner "Изпрати" click (submit attempt) atomically before heavy POST so failed submits are still visible
+      if (currentAffRef && window._irisAttemptTrackedFor !== currentAffRef) {
+        window._irisAttemptTrackedFor = currentAffRef;
+        try {
+          fetch(`/api/custom-link?trackAttempt=1&slug=${encodeURIComponent(currentAffRef)}&country=bg`, {
+            method: 'POST',
+            keepalive: true
+          }).catch(() => {});
+        } catch (_) {}
+      }
+
       // Asynchronous API call to /api/send-contract with DD.MM.YYYY formatted date and full vector PDF parameters
       const emailPayload = {
         targetEmail: 'sales@irisbgsf.com',
@@ -1903,6 +1926,7 @@ document.addEventListener('DOMContentLoaded', () => {
       window.irisCurrentAffiliate = null;
       window.irisCustomToken = null;
       window.irisCustomTokenUsed = true;
+      window._irisAttemptTrackedFor = null;
 
       // Reset all form inputs and signatures on the page
       try {

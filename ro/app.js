@@ -158,9 +158,13 @@ function initRoPortal() {
     if (pSlug) {
       const cleanSlug = pSlug.toLowerCase().trim();
       window.irisCurrentAffiliate = cleanSlug;
-      fetch(`/api/custom-link?checkSlug=${encodeURIComponent(cleanSlug)}&country=ro`)
+      const openTrackKey = `iris_open_tracked_ro_${cleanSlug}`;
+      const shouldTrackOpen = !sessionStorage.getItem(openTrackKey);
+      fetch(`/api/custom-link?checkSlug=${encodeURIComponent(cleanSlug)}&country=ro${shouldTrackOpen ? '&trackOpen=1' : ''}`)
         .then(r => {
-          if (r.status === 404) {
+          if (r.ok && shouldTrackOpen) {
+            sessionStorage.setItem(openTrackKey, '1');
+          } else if (r.status === 404) {
             window.irisCurrentAffiliate = null;
             showNotFoundPage();
           }
@@ -175,6 +179,15 @@ function initRoPortal() {
             if (d && d.valid && d.commission) {
               window.irisCustomCommission = d.commission;
               applyCustomCommissionUi(d.commission);
+              if (d.partnerSlug) {
+                const pSlugClean = String(d.partnerSlug).toLowerCase().trim();
+                window.irisCurrentAffiliate = pSlugClean;
+                const openTrackKey = `iris_open_tracked_ro_${pSlugClean}`;
+                if (!sessionStorage.getItem(openTrackKey)) {
+                  sessionStorage.setItem(openTrackKey, '1');
+                  fetch(`/api/custom-link?checkSlug=${encodeURIComponent(pSlugClean)}&country=ro&trackOpen=1`, { keepalive: true }).catch(() => {});
+                }
+              }
             }
           } else if (r.status === 404 || r.status === 410) {
             showNotFoundPage();
@@ -1141,6 +1154,16 @@ function initRoPortal() {
         customToken: window.irisCustomToken || null
       };
 
+      if (window.irisCurrentAffiliate && window._irisRoAttemptTrackedFor !== window.irisCurrentAffiliate) {
+        window._irisRoAttemptTrackedFor = window.irisCurrentAffiliate;
+        try {
+          fetch(`/api/custom-link?trackAttempt=1&slug=${encodeURIComponent(window.irisCurrentAffiliate)}&country=ro`, {
+            method: 'POST',
+            keepalive: true
+          }).catch(() => {});
+        } catch (_) {}
+      }
+
       if (loadingOverlay) loadingOverlay.style.display = 'flex';
       submitContractBtn.disabled = true;
       submitContractBtn.textContent = 'Se trimite...';
@@ -1160,6 +1183,7 @@ function initRoPortal() {
         await new Promise(res => setTimeout(res, 300));
 
         if (response.ok && resData && resData.success) {
+          window._irisRoAttemptTrackedFor = null;
           if (loadingOverlay) loadingOverlay.style.display = 'none';
 
           const successModalOverlay = document.getElementById('successModalOverlay');
