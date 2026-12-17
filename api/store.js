@@ -560,7 +560,13 @@ export async function trackPartnerEvent({ slug, country = 'bg', event = 'open' }
  */
 export async function getAllPartnerStats(localStore = null) {
   const statsMap = {};
+  let isBackfilled = false;
+
   const addEntry = (field, rawVal) => {
+    if (field === '_backfilled_v1') {
+      if (String(rawVal) === '1') isBackfilled = true;
+      return;
+    }
     const parts = String(field || '').split(':');
     if (parts.length < 3) return;
     const metric = parts.pop();
@@ -573,7 +579,8 @@ export async function getAllPartnerStats(localStore = null) {
     if (metric === 'attempts') statsMap[key].attempts = num;
   };
 
-  if (getKvConfig()) {
+  const hasKv = Boolean(getKvConfig());
+  if (hasKv) {
     const res = await kvCommand(['HGETALL', KV_PARTNER_STATS_KEY], 1);
     if (res.ok && res.result) {
       if (Array.isArray(res.result)) {
@@ -584,13 +591,65 @@ export async function getAllPartnerStats(localStore = null) {
         Object.entries(res.result).forEach(([k, v]) => addEntry(k, v));
       }
     }
-    return statsMap;
+  } else {
+    const st = localStore || await loadStore();
+    if (st && st.partnerStats && typeof st.partnerStats === 'object') {
+      Object.entries(st.partnerStats).forEach(([k, v]) => addEntry(k, v));
+    }
   }
 
-  const st = localStore || await loadStore();
-  if (st && st.partnerStats && typeof st.partnerStats === 'object') {
-    Object.entries(st.partnerStats).forEach(([k, v]) => addEntry(k, v));
+  // One-time historical baseline backfill: partners who already have signed/pending contracts
+  // before tracking was added start with opens & attempts equal to those existing contracts.
+  if (!isBackfilled && localStore && Array.isArray(localStore.affiliates)) {
+    const updates = [];
+    for (const aff of localStore.affiliates) {
+      if (!aff || !aff.slug) continue;
+      const affCountry = aff.country === 'ro' ? 'ro' : 'bg';
+      const slugLower = String(aff.slug).toLowerCase().trim();
+      const signedCount = (localStore.contracts || []).filter(c =>
+        c.affiliateSlug &&
+        String(c.affiliateSlug).toLowerCase().trim() === slugLower &&
+        (affCountry === 'ro' ? c.country === 'ro' : c.country !== 'ro')
+      ).length;
+      const pendingCount = affCountry === 'ro' ? 0 : (localStore.pendingContracts || []).filter(pc =>
+        !pc.isDemo &&
+        pc.affiliateRef &&
+        String(pc.affiliateRef).toLowerCase().trim() === slugLower
+      ).length;
+      const baseline = signedCount + pendingCount;
+      if (baseline <= 0) continue;
+
+      const key = `${affCountry}:${slugLower}`;
+      if (!statsMap[key]) statsMap[key] = { opens: 0, attempts: 0 };
+      const needOpens = Math.max(0, baseline - statsMap[key].opens);
+      const needAttempts = Math.max(0, baseline - statsMap[key].attempts);
+      if (needOpens > 0) {
+        statsMap[key].opens += needOpens;
+        updates.push({ field: `${key}:opens`, inc: needOpens });
+      }
+      if (needAttempts > 0) {
+        statsMap[key].attempts += needAttempts;
+        updates.push({ field: `${key}:attempts`, inc: needAttempts });
+      }
+    }
+
+    if (hasKv) {
+      for (const u of updates) {
+        await kvCommand(['HINCRBY', KV_PARTNER_STATS_KEY, u.field, u.inc], 1);
+      }
+      await kvCommand(['HSET', KV_PARTNER_STATS_KEY, '_backfilled_v1', '1'], 1);
+    } else {
+      if (!localStore.partnerStats || typeof localStore.partnerStats !== 'object') {
+        localStore.partnerStats = {};
+      }
+      for (const u of updates) {
+        localStore.partnerStats[u.field] = (Number(localStore.partnerStats[u.field]) || 0) + u.inc;
+      }
+      localStore.partnerStats._backfilled_v1 = 1;
+      await saveStore(localStore);
+    }
   }
+
   return statsMap;
 }
 
