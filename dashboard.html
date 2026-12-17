@@ -1307,6 +1307,7 @@
           if (linkToAdmin) linkToAdmin.style.display = 'inline-flex';
           const userPill = document.getElementById('dashboardUserPill');
           if (userPill) userPill.textContent = 'admin';
+          loadCustomLinksData();
         }
       } catch (err) {
         console.error('Auth verification error:', err);
@@ -2769,17 +2770,17 @@
           }
 
           let actionHtml = '';
-          if (isUsed) {
+          if (currentUserRole === 'admin') {
             actionHtml = `
-              <span style="font-size: 12px; color: var(--text-muted);">Деактивиран</span>
-            `;
-          } else if (currentUserRole === 'admin') {
-            actionHtml = `
-              <div style="display: flex; gap: 6px; justify-content: flex-end;">
-                <button class="btn-delete-custom" data-token="${link.token}" style="background: #FFF5F5; border: 1px solid #FECACA; border-radius: 4px; padding: 4px 10px; font-size: 11.5px; font-weight: 600; color: #DC2626; cursor: pointer;">
+              <div style="display: flex; gap: 6px; justify-content: flex-end; align-items: center;">
+                <button class="btn-delete-custom" data-token="${escapeHtml(link.token)}" style="background: #FFF5F5; border: 1px solid #FECACA; border-radius: 4px; padding: 4px 10px; font-size: 11.5px; font-weight: 600; color: #DC2626; cursor: pointer;">
                   Изтрий
                 </button>
               </div>
+            `;
+          } else if (isUsed) {
+            actionHtml = `
+              <span style="font-size: 12px; color: var(--text-muted);">Деактивиран</span>
             `;
           } else {
             actionHtml = `
